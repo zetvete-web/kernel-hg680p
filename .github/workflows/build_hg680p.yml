@@ -103,7 +103,11 @@ jobs:
           ./scripts/config --disable CONFIG_AMLOGIC_ATV_DEMOD || true
           ./scripts/config --disable CONFIG_AMLOGIC_DTV_DEMOD || true
           ./scripts/config --disable CONFIG_AMLOGIC_TUNER || true
-
+          
+          # Dependensi yang dibutuhkan driver Amlogic (fix undefined reference)
+          ./scripts/config --enable CONFIG_USB_PHY || true
+          ./scripts/config --enable CONFIG_INPUT_POLLDEV || true
+          
           make LOCALVERSION="" olddefconfig
           make -j$(nproc) LOCALVERSION="" Image.gz modules
 
