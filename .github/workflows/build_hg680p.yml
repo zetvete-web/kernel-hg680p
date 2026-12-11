@@ -84,6 +84,9 @@ jobs:
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.l || true
 
+          # Beri prompt pada USB_PHY agar tidak direset oleh make olddefconfig
+          sed -i 's/^config USB_PHY$/config USB_PHY\n\tbool "USB Physical Layer Support"/g' drivers/usb/phy/Kconfig
+
           # Deklarasikan struktur gvs stub di fungsi VP9 yang membutuhkannya (vvp9.c)
           python3 -c '
           import re, pathlib
@@ -113,6 +116,7 @@ jobs:
           ./scripts/config --set-str CONFIG_EXTRA_FIRMWARE_DIR "firmware"
 
           make LOCALVERSION="" olddefconfig
+          grep "CONFIG_USB_PHY=" .config
           make -j$(nproc) LOCALVERSION="" Image.gz modules
 
       - name: 6. Compile Driver MT7632U / ZK-7632 (mt7662u_sta.ko)
