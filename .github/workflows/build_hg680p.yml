@@ -4,7 +4,9 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'hg680p_4.9.113.config'
+      - '*.config*'
+      - '*.gz'
+      - 'config'
       - 'boot_asli.img'
       - '.github/workflows/build_hg680p.yml'
 
@@ -43,14 +45,34 @@ jobs:
           export CROSS_COMPILE=$GITHUB_WORKSPACE/toolchain/bin/aarch64-linux-gnu-
           cd $GITHUB_WORKSPACE/linux-amlogic
 
-          # Gunakan hg680p_4.9.113.config jika ada, atau ekstrak dari boot_asli.img
-          if [ -f "$GITHUB_WORKSPACE/hg680p_4.9.113.config" ]; then
-            cp "$GITHUB_WORKSPACE/hg680p_4.9.113.config" .config
+          # Deteksi otomatis file config (.gz, .config, .txt, atau boot_asli.img)
+          FOUND_CFG=""
+          for f in \
+            "$GITHUB_WORKSPACE/hg680p_4.9.113.config" \
+            "$GITHUB_WORKSPACE/hg680p_4.9.113.config.txt" \
+            "$GITHUB_WORKSPACE/hg680p_config.gz" \
+            "$GITHUB_WORKSPACE/config.gz" \
+            "$GITHUB_WORKSPACE/hg680p_4.9.113.config.gz" \
+            "$GITHUB_WORKSPACE/config"; do
+            if [ -f "$f" ]; then
+              FOUND_CFG="$f"
+              break
+            fi
+          done
+
+          if [ -n "$FOUND_CFG" ]; then
+            echo "Menggunakan konfigurasi dari: $FOUND_CFG"
+            if gzip -t "$FOUND_CFG" 2>/dev/null; then
+              gunzip -c "$FOUND_CFG" > .config
+            else
+              cp "$FOUND_CFG" .config
+            fi
           elif [ -f "$GITHUB_WORKSPACE/boot_asli.img" ]; then
+            echo "Mengekstrak konfigurasi dari boot_asli.img..."
             chmod +x scripts/extract-ikconfig
             ./scripts/extract-ikconfig "$GITHUB_WORKSPACE/boot_asli.img" > .config
           else
-            echo "ERROR: Upload file hg680p_4.9.113.config atau boot_asli.img ke repositori!"
+            echo "ERROR: File config tidak ditemukan!"
             exit 1
           fi
 
@@ -61,6 +83,10 @@ jobs:
           # Patch kompatibilitas GCC host Ubuntu 24.04 untuk dtc kernel 4.9
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.l || true
+
+          # Patch error 'gvs' undeclared pada decoder VP9 Amlogic (vvp9.c)
+          sed -i 's/gvs->frame_dur = pbi->frame_dur;/\/\* gvs->frame_dur = pbi->frame_dur; \*\//g' drivers/amlogic/media/frame_provider/decoder/vp9/vvp9.c
+          sed -i 's/vstatus->bit_rate = gvs->bit_rate;/vstatus->bit_rate = 0;/g' drivers/amlogic/media/frame_provider/decoder/vp9/vvp9.c
 
           # Aktifkan cfg80211 & tanam firmware MT7662U/MT7632U ke kernel
           ./scripts/config --enable CONFIG_CFG80211
@@ -78,6 +104,10 @@ jobs:
           export CROSS_COMPILE=$GITHUB_WORKSPACE/toolchain/bin/aarch64-linux-gnu-
           git clone --depth=1 https://github.com/jurobystricky/Netgear-A6210.git $GITHUB_WORKSPACE/mt7632u_drv
           cd $GITHUB_WORKSPACE/mt7632u_drv
+
+          # Arahkan LINUX_SRC di Makefile ke source kernel Amlogic 4.9.113
+          sed -i "s|^LINUX_SRC =.*|LINUX_SRC = $GITHUB_WORKSPACE/linux-amlogic|g" Makefile
+          sed -i "s|^LINUX_SRC_MODULE =.*|LINUX_SRC_MODULE = $GITHUB_WORKSPACE/linux-amlogic|g" Makefile
 
           # Pastikan mode STA, dukungan CFG80211 (wlan0 Android), dan tanpa -Werror
           sed -i 's/WIFI_MODE = APSTA/WIFI_MODE = STA/g' Makefile
