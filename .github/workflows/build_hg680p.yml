@@ -107,6 +107,9 @@ jobs:
           # Dependensi yang dibutuhkan driver Amlogic (fix undefined reference)
           ./scripts/config --enable CONFIG_USB_PHY || true
           ./scripts/config --enable CONFIG_INPUT_POLLDEV || true
+
+          # Pastikan core USB PHY (usb_add_phy_dev) ikut dibangun
+          sed -i 's/obj-$(CONFIG_USB_PHY)[[:space:]]*+= phy.o/obj-$(CONFIG_USB_SUPPORT) += phy.o/' drivers/usb/phy/Makefile || true
           
           make LOCALVERSION="" olddefconfig
           make -j$(nproc) LOCALVERSION="" Image.gz modules
