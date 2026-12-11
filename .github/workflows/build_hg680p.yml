@@ -74,7 +74,7 @@ jobs:
             exit 1
           fi
 
-          # Jaga vermagic/identitas build
+          # Jaga identitas build
           touch .scmversion
           ./scripts/config --disable CONFIG_LOCALVERSION_AUTO || true
 
@@ -82,7 +82,7 @@ jobs:
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.l || true
 
-          # Patch source vvp9 jika ada (kompatibilitas build)
+          # Patch source vvp9 (kompatibilitas build) jika ada
           python3 - <<'PY'
           import re, pathlib
           p = pathlib.Path("drivers/amlogic/media/frame_provider/decoder/vp9/vvp9.c")
@@ -97,20 +97,26 @@ jobs:
                   print('patched vvp9.c')
           PY
 
-          # Nonaktifkan modul DVB Amlogic yang gagal compile di source generic ini (tidak perlu untuk WiFi/boot)
+          # Nonaktifkan modul DVB Amlogic yang tidak cocok dengan source generic ini
           ./scripts/config --disable CONFIG_AMLOGIC_DVB || true
           ./scripts/config --disable CONFIG_AMLOGIC_DVB_COMPAT || true
           ./scripts/config --disable CONFIG_AMLOGIC_ATV_DEMOD || true
           ./scripts/config --disable CONFIG_AMLOGIC_DTV_DEMOD || true
           ./scripts/config --disable CONFIG_AMLOGIC_TUNER || true
-          
-          # Dependensi yang dibutuhkan driver Amlogic (fix undefined reference)
+
+          # Pastikan USB PHY core aktif (symbol def_bool n bisa ter-drop oleh olddefconfig)
+          sed -i '/^config USB_PHY$/{n;s/def_bool n/def_bool y/;}' drivers/usb/phy/Kconfig || true
           ./scripts/config --enable CONFIG_USB_PHY || true
           ./scripts/config --enable CONFIG_INPUT_POLLDEV || true
 
-          # Pastikan core USB PHY (usb_add_phy_dev) ikut dibangun
-          sed -i 's/obj-$(CONFIG_USB_PHY)[[:space:]]*+= phy.o/obj-$(CONFIG_USB_SUPPORT) += phy.o/' drivers/usb/phy/Makefile || true
-          
+          make LOCALVERSION="" olddefconfig
+
+          # Tegaskan ulang setelah olddefconfig
+          ./scripts/config --enable CONFIG_USB_PHY || true
+          ./scripts/config --enable CONFIG_INPUT_POLLDEV || true
+          sed -i 's/^# CONFIG_USB_PHY is not set/CONFIG_USB_PHY=y/' .config || true
+          grep -q '^CONFIG_USB_PHY=y' .config || echo 'CONFIG_USB_PHY=y' >> .config
+
           make LOCALVERSION="" olddefconfig
           make -j$(nproc) LOCALVERSION="" Image.gz modules
 
