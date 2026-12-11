@@ -41,7 +41,7 @@ jobs:
             https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7662u_rom_patch.bin
           ls -lh $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/
 
-      - name: 5. Siapkan config HG680P (as-is) & Compile Kernel
+      - name: 5. Siapkan config HG680P & Compile Kernel
         run: |
           set -e
           export ARCH=arm64
@@ -74,15 +74,15 @@ jobs:
             exit 1
           fi
 
-          # Jaga vermagic/identitas build sedekat mungkin (tanpa ubah opsi config)
+          # Jaga vermagic/identitas build
           touch .scmversion
           ./scripts/config --disable CONFIG_LOCALVERSION_AUTO || true
 
-          # Kompatibilitas build host Ubuntu 24.04 untuk dtc kernel 4.9 (bukan ubah config)
+          # Kompatibilitas build host Ubuntu 24.04 untuk dtc kernel 4.9
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.l || true
 
-          # Patch kompatibilitas source (jika file ada), bukan ubah config
+          # Patch source vvp9 jika ada (kompatibilitas build)
           python3 - <<'PY'
           import re, pathlib
           p = pathlib.Path("drivers/amlogic/media/frame_provider/decoder/vp9/vvp9.c")
@@ -96,6 +96,13 @@ jobs:
                   p.write_text(txt2)
                   print('patched vvp9.c')
           PY
+
+          # Nonaktifkan modul DVB Amlogic yang gagal compile di source generic ini (tidak perlu untuk WiFi/boot)
+          ./scripts/config --disable CONFIG_AMLOGIC_DVB || true
+          ./scripts/config --disable CONFIG_AMLOGIC_DVB_COMPAT || true
+          ./scripts/config --disable CONFIG_AMLOGIC_ATV_DEMOD || true
+          ./scripts/config --disable CONFIG_AMLOGIC_DTV_DEMOD || true
+          ./scripts/config --disable CONFIG_AMLOGIC_TUNER || true
 
           make LOCALVERSION="" olddefconfig
           make -j$(nproc) LOCALVERSION="" Image.gz modules
