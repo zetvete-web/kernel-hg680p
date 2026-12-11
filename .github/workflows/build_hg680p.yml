@@ -100,6 +100,8 @@ jobs:
 
           # Aktifkan cfg80211 & tanam firmware MT7662U/MT7632U ke kernel
           ./scripts/config --enable CONFIG_CFG80211
+          ./scripts/config --disable CONFIG_AMLOGIC_DVB
+          ./scripts/config --disable CONFIG_AMLOGIC_DVB_COMPAT
           ./scripts/config --enable CONFIG_FW_LOADER
           ./scripts/config --disable CONFIG_FW_LOADER_USER_HELPER_FALLBACK
           ./scripts/config --set-str CONFIG_EXTRA_FIRMWARE "mediatek/mt7662u.bin mediatek/mt7662u_rom_patch.bin"
