@@ -1,7 +1,7 @@
 name: Build Kernel 4.9.113 & Driver ZK-7632 (HG680P)
 
 on:
-  workflow_dispatch: # Bisa dijalankan manual lewat tombol "Run workflow"
+  workflow_dispatch:
   push:
     paths:
       - 'hg680p_4.9.113.config'
@@ -22,20 +22,20 @@ jobs:
           sudo apt-get install -y git build-essential bc bison flex \
             libssl-dev libncurses-dev wget curl unzip cpio lzop
 
-      - name: 3. Unduh Toolchain Linaro GCC 6.3 ARM64
+      - name: 3. Unduh Toolchain Linaro GCC 6.3 ARM64 (Mirror GitHub)
         run: |
-          wget -q https://releases.linaro.org/components/toolchain/binaries/6.3-2017.05/aarch64-linux-gnu/gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu.tar.xz
-          tar -xf gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu.tar.xz
-          mv gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu $GITHUB_WORKSPACE/toolchain
+          git clone --depth=1 https://github.com/rockchip-android/gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu.git $GITHUB_WORKSPACE/toolchain
+          $GITHUB_WORKSPACE/toolchain/bin/aarch64-linux-gnu-gcc -v
 
       - name: 4. Unduh Source Kernel Amlogic 4.9.113 & Firmware
         run: |
           git clone --depth=1 https://github.com/McMCCRU/linux-amlogic.git $GITHUB_WORKSPACE/linux-amlogic
           mkdir -p $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek
-          wget -q -O $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/mt7662u.bin \
+          curl -fL -o $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/mt7662u.bin \
             https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7662u.bin
-          wget -q -O $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/mt7662u_rom_patch.bin \
+          curl -fL -o $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/mt7662u_rom_patch.bin \
             https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7662u_rom_patch.bin
+          ls -lh $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/
 
       - name: 5. Siapkan .config & Compile Kernel 4.9.113
         run: |
@@ -54,7 +54,11 @@ jobs:
             exit 1
           fi
 
-          # Patch kompatibilitas GCC modern Ubuntu 24.04 untuk kernel 4.9 (fix multiple definition yylloc)
+          # Jaga agar string vermagic tetap bersih (4.9.113 tanpa akhiran git hash)
+          touch .scmversion
+          ./scripts/config --disable CONFIG_LOCALVERSION_AUTO
+
+          # Patch kompatibilitas GCC host Ubuntu 24.04 untuk dtc kernel 4.9
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.l || true
 
@@ -65,32 +69,33 @@ jobs:
           ./scripts/config --set-str CONFIG_EXTRA_FIRMWARE "mediatek/mt7662u.bin mediatek/mt7662u_rom_patch.bin"
           ./scripts/config --set-str CONFIG_EXTRA_FIRMWARE_DIR "firmware"
 
-          make olddefconfig
-          make -j$(nproc) Image.gz modules
+          make LOCALVERSION="" olddefconfig
+          make -j$(nproc) LOCALVERSION="" Image.gz modules
 
-      - name: 6. Compile Driver MT7632U / ZK-7632 (.ko)
+      - name: 6. Compile Driver MT7632U / ZK-7632 (mt7662u_sta.ko)
         run: |
           export ARCH=arm64
           export CROSS_COMPILE=$GITHUB_WORKSPACE/toolchain/bin/aarch64-linux-gnu-
-          git clone --depth=1 https://github.com/ulli-kroll/mt7612u.git $GITHUB_WORKSPACE/mt7612u
-          cd $GITHUB_WORKSPACE/mt7612u
+          git clone --depth=1 https://github.com/jurobystricky/Netgear-A6210.git $GITHUB_WORKSPACE/mt7632u_drv
+          cd $GITHUB_WORKSPACE/mt7632u_drv
 
-          # Paksa mode STA & aktifkan CFG80211 agar terbaca sebagai wlan0 di Android
+          # Pastikan mode STA, dukungan CFG80211 (wlan0 Android), dan tanpa -Werror
           sed -i 's/WIFI_MODE = APSTA/WIFI_MODE = STA/g' Makefile
           sed -i 's/HAS_CFG80211_SUPPORT=n/HAS_CFG80211_SUPPORT=y/g' os/linux/config.mk
+          sed -i 's/-Werror//g' os/linux/config.mk
 
-          # Daftarkan USB ID 0e8d:7632 (ZK-7632) jika belum ada
-          if ! grep -q "0x7632" common/rtusb_dev_id.c; then
+          # Pastikan USB ID 0x0e8d:0x7632 (ZK-7632) terdaftar
+          if ! grep -qi "0x7632" common/rtusb_dev_id.c; then
             sed -i 's/{USB_DEVICE(0x0e8d,0x7612)},/{USB_DEVICE(0x0e8d,0x7612)}, {USB_DEVICE(0x0e8d,0x7632)},/g' common/rtusb_dev_id.c
           fi
 
-          make -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" LINUX_SRC="$GITHUB_WORKSPACE/linux-amlogic"
+          make -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" LOCALVERSION="" LINUX_SRC="$GITHUB_WORKSPACE/linux-amlogic"
 
       - name: 7. Kumpulkan Hasil Output
         run: |
           mkdir -p $GITHUB_WORKSPACE/OUTPUT
           cp $GITHUB_WORKSPACE/linux-amlogic/arch/arm64/boot/Image.gz $GITHUB_WORKSPACE/OUTPUT/
-          find $GITHUB_WORKSPACE/mt7612u -name "*.ko" -exec cp {} $GITHUB_WORKSPACE/OUTPUT/ \;
+          find $GITHUB_WORKSPACE/mt7632u_drv -name "*.ko" -exec cp {} $GITHUB_WORKSPACE/OUTPUT/ \;
           cp $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/*.bin $GITHUB_WORKSPACE/OUTPUT/
           ls -lh $GITHUB_WORKSPACE/OUTPUT
 
