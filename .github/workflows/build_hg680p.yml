@@ -6,7 +6,6 @@ on:
     paths:
       - '*.config*'
       - '*.gz'
-      - 'config'
       - 'boot_asli.img'
       - '.github/workflows/build_hg680p.yml'
 
@@ -22,15 +21,21 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y git build-essential bc bison flex \
-            libssl-dev libncurses-dev wget curl unzip cpio lzop
+            libssl-dev libncurses-dev wget curl unzip cpio lzop python3 xz-utils
 
-      - name: 3. Unduh Toolchain Linaro GCC 6.3 ARM64 (Mirror GitHub)
+      - name: 3. Unduh Toolchain Linaro GCC 6.3.1-2017.02 (aarch64)
         run: |
-          git clone --depth=1 https://github.com/rockchip-android/gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu.git $GITHUB_WORKSPACE/toolchain
-          $GITHUB_WORKSPACE/toolchain/bin/aarch64-linux-gnu-gcc -v
+          set -e
+          cd $GITHUB_WORKSPACE
+          wget -q https://releases.linaro.org/components/toolchain/binaries/6.3-2017.02/aarch64-linux-gnu/gcc-linaro-6.3.1-2017.02-x86_64_aarch64-linux-gnu.tar.xz -O toolchain.tar.xz
+          tar -xf toolchain.tar.xz
+          TC=$(find $GITHUB_WORKSPACE -maxdepth 2 -type d -name 'gcc-linaro-6.3.1-2017.02-x86_64_aarch64-linux-gnu' | head -n1)
+          echo "TC=$TC" >> $GITHUB_ENV
+          $TC/bin/aarch64-linux-gnu-gcc -v
 
-      - name: 4. Unduh Source Kernel Amlogic 4.9.113 & Firmware
+      - name: 4. Unduh Source Kernel Amlogic 4.9 & Firmware
         run: |
+          set -e
           git clone --depth=1 https://github.com/McMCCRU/linux-amlogic.git $GITHUB_WORKSPACE/linux-amlogic
           mkdir -p $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek
           curl -fL -o $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/mt7662u.bin \
@@ -39,105 +44,64 @@ jobs:
             https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7662u_rom_patch.bin
           ls -lh $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/
 
-      - name: 5. Siapkan .config & Compile Kernel 4.9.113
+      - name: 5. Siapkan config HG680P (as-is) & Compile Kernel
         run: |
+          set -e
           export ARCH=arm64
-          export CROSS_COMPILE=$GITHUB_WORKSPACE/toolchain/bin/aarch64-linux-gnu-
+          export CROSS_COMPILE=$TC/bin/aarch64-linux-gnu-
           cd $GITHUB_WORKSPACE/linux-amlogic
 
-          # Deteksi otomatis file config (.gz, .config, .txt, atau boot_asli.img)
           FOUND_CFG=""
           for f in \
             "$GITHUB_WORKSPACE/hg680p_4.9.113.config" \
-            "$GITHUB_WORKSPACE/hg680p_4.9.113.config.txt" \
             "$GITHUB_WORKSPACE/hg680p_config.gz" \
+            "$GITHUB_WORKSPACE/hg680p_config" \
             "$GITHUB_WORKSPACE/config.gz" \
-            "$GITHUB_WORKSPACE/hg680p_4.9.113.config.gz" \
             "$GITHUB_WORKSPACE/config"; do
-            if [ -f "$f" ]; then
-              FOUND_CFG="$f"
-              break
-            fi
+            if [ -f "$f" ]; then FOUND_CFG="$f"; break; fi
           done
 
           if [ -n "$FOUND_CFG" ]; then
-            echo "Menggunakan konfigurasi dari: $FOUND_CFG"
+            echo "Menggunakan konfigurasi: $FOUND_CFG"
             if gzip -t "$FOUND_CFG" 2>/dev/null; then
               gunzip -c "$FOUND_CFG" > .config
             else
               cp "$FOUND_CFG" .config
             fi
           elif [ -f "$GITHUB_WORKSPACE/boot_asli.img" ]; then
-            echo "Mengekstrak konfigurasi dari boot_asli.img..."
+            echo "Mengekstrak config dari boot_asli.img..."
             chmod +x scripts/extract-ikconfig
             ./scripts/extract-ikconfig "$GITHUB_WORKSPACE/boot_asli.img" > .config
           else
-            echo "ERROR: File config tidak ditemukan!"
+            echo "ERROR: config/boot_asli.img tidak ditemukan"
             exit 1
           fi
 
-          # Jaga agar string vermagic tetap bersih (4.9.113 tanpa akhiran git hash)
+          # Jaga vermagic/identitas build sedekat mungkin
           touch .scmversion
-          ./scripts/config --disable CONFIG_LOCALVERSION_AUTO
+          ./scripts/config --disable CONFIG_LOCALVERSION_AUTO || true
 
-          # Patch kompatibilitas GCC host Ubuntu 24.04 untuk dtc kernel 4.9
+          # Kompatibilitas build host Ubuntu 24.04 untuk dtc kernel 4.9
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.l || true
-
-          # Beri prompt pada USB_PHY agar tidak direset oleh make olddefconfig
-          sed -i 's/^config USB_PHY$/config USB_PHY\n\tbool "USB Physical Layer Support"/g' drivers/usb/phy/Kconfig
-
-          # Deklarasikan struktur gvs stub di fungsi VP9 yang membutuhkannya (vvp9.c)
-          python3 -c '
-          import re, pathlib
-          p = pathlib.Path("drivers/amlogic/media/frame_provider/decoder/vp9/vvp9.c")
-          txt = p.read_text(errors="replace")
-          txt = re.sub(
-              r"(\b(?:prepare_display_buf|vvp9_dec_status)\s*\([^;{]*?\)\s*\{)",
-              r"\1\n\tstatic struct vdec_info gvs_stub;\n\tstruct vdec_info *gvs = &gvs_stub;",
-              txt,
-              flags=re.DOTALL
-          )
-          p.write_text(txt)
-          '
-
-          # Aktifkan opsi inti (=y), matikan modul TV tuner, & tanam firmware MT7662U/MT7632U
-          ./scripts/config --enable CONFIG_CFG80211
-          ./scripts/config --enable CONFIG_USB_PHY
-          ./scripts/config --enable CONFIG_INPUT_POLLDEV
-          ./scripts/config --disable CONFIG_AMLOGIC_DVB
-          ./scripts/config --disable CONFIG_AMLOGIC_DVB_COMPAT
-          ./scripts/config --disable CONFIG_AMLOGIC_ATV_DEMOD
-          ./scripts/config --disable CONFIG_AMLOGIC_DTV_DEMOD
-          ./scripts/config --disable CONFIG_AMLOGIC_TUNER
-          ./scripts/config --enable CONFIG_FW_LOADER
-          ./scripts/config --disable CONFIG_FW_LOADER_USER_HELPER_FALLBACK
-          ./scripts/config --set-str CONFIG_EXTRA_FIRMWARE "mediatek/mt7662u.bin mediatek/mt7662u_rom_patch.bin"
-          ./scripts/config --set-str CONFIG_EXTRA_FIRMWARE_DIR "firmware"
 
           make LOCALVERSION="" olddefconfig
           make -j$(nproc) LOCALVERSION="" Image.gz modules
 
-      - name: 6. Compile Driver MT7632U / ZK-7632 (mt7662u_sta.ko)
+      - name: 6. Compile Driver MT7632U/ZK-7632 (cocok dengan kernel build ini)
         run: |
+          set -e
           export ARCH=arm64
-          export CROSS_COMPILE=$GITHUB_WORKSPACE/toolchain/bin/aarch64-linux-gnu-
+          export CROSS_COMPILE=$TC/bin/aarch64-linux-gnu-
           git clone --depth=1 https://github.com/jurobystricky/Netgear-A6210.git $GITHUB_WORKSPACE/mt7632u_drv
           cd $GITHUB_WORKSPACE/mt7632u_drv
 
-          # Arahkan LINUX_SRC di Makefile ke source kernel Amlogic 4.9.113
           sed -i "s|^LINUX_SRC =.*|LINUX_SRC = $GITHUB_WORKSPACE/linux-amlogic|g" Makefile
           sed -i "s|^LINUX_SRC_MODULE =.*|LINUX_SRC_MODULE = $GITHUB_WORKSPACE/linux-amlogic|g" Makefile
-
-          # Pastikan mode STA, dukungan CFG80211 (wlan0 Android), dan tanpa -Werror
           sed -i 's/WIFI_MODE = APSTA/WIFI_MODE = STA/g' Makefile
-          sed -i 's/HAS_CFG80211_SUPPORT=n/HAS_CFG80211_SUPPORT=y/g' os/linux/config.mk
-          sed -i 's/-Werror//g' os/linux/config.mk
-
-          # Hapus callback testmode_cmd yang tidak kompatibel dengan struct cfg80211_ops kernel 4.9
-          sed -i '/\.testmode_cmd/d' os/linux/cfg80211/cfg80211.c
-
-          # Pastikan USB ID 0x0e8d:0x7632 (ZK-7632) terdaftar
+          sed -i 's/HAS_CFG80211_SUPPORT=n/HAS_CFG80211_SUPPORT=y/g' os/linux/config.mk || true
+          sed -i 's/-Werror//g' os/linux/config.mk || true
+          sed -i '/\.testmode_cmd/d' os/linux/cfg80211/cfg80211.c || true
           if ! grep -qi "0x7632" common/rtusb_dev_id.c; then
             sed -i 's/{USB_DEVICE(0x0e8d,0x7612)},/{USB_DEVICE(0x0e8d,0x7612)}, {USB_DEVICE(0x0e8d,0x7632)},/g' common/rtusb_dev_id.c
           fi
@@ -146,17 +110,50 @@ jobs:
             KCFLAGS="-Wno-error=incompatible-pointer-types -Wno-error" \
             LINUX_SRC="$GITHUB_WORKSPACE/linux-amlogic"
 
-      - name: 7. Kumpulkan Hasil Output
+      - name: 7. Repack boot_new.img (pakai ramdisk/second dari boot_asli.img)
         run: |
+          set -e
+          python3 - <<'PY'
+          import os, struct, sys
+          boot = os.environ['GITHUB_WORKSPACE'] + '/boot_asli.img'
+          kernel = os.environ['GITHUB_WORKSPACE'] + '/linux-amlogic/arch/arm64/boot/Image.gz'
+          out = os.environ['GITHUB_WORKSPACE'] + '/boot_new.img'
+          if not os.path.exists(boot):
+              print('ERROR: boot_asli.img tidak ada di root repo. Upload dulu.'); sys.exit(1)
+          b = open(boot,'rb').read()
+          k = open(kernel,'rb').read()
+          assert b[:8] == b'ANDROID!', 'Bukan Android boot image'
+          ks, rss, ss = struct.unpack_from('<III', b, 8)
+          page = struct.unpack_from('<I', b, 36)[0]
+          def pad(n): return ((n + page - 1) // page) * page
+          n = page
+          n += pad(ks)   # skip old kernel
+          ramdisk = b[n:n+pad(rss)]; n += pad(rss)
+          second  = b[n:n+pad(ss)] ; n += pad(ss)
+          hdr = bytearray(b[:page])
+          struct.pack_into('<I', hdr, 8, len(k))  # kernel_size
+          # keep ramdisk/second sizes/addr/cmdline/id/dt_size the same
+          img = bytes(hdr) + k + b'\x00'*(pad(len(k))-len(k)) + ramdisk + second
+          open(out,'wb').write(img)
+          print('boot_new.img size=', len(img), 'kernel_size=', len(k), 'page=', page)
+          PY
+
+      - name: 8. Kumpulkan hasil
+        run: |
+          set -e
           mkdir -p $GITHUB_WORKSPACE/OUTPUT
           cp $GITHUB_WORKSPACE/linux-amlogic/arch/arm64/boot/Image.gz $GITHUB_WORKSPACE/OUTPUT/
+          cp $GITHUB_WORKSPACE/linux-amlogic/.config $GITHUB_WORKSPACE/OUTPUT/kernel.config
+          cp $GITHUB_WORKSPACE/linux-amlogic/System.map $GITHUB_WORKSPACE/OUTPUT/ || true
+          cp $GITHUB_WORKSPACE/boot_new.img $GITHUB_WORKSPACE/OUTPUT/
           find $GITHUB_WORKSPACE/mt7632u_drv -name "*.ko" -exec cp {} $GITHUB_WORKSPACE/OUTPUT/ \;
           cp $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/*.bin $GITHUB_WORKSPACE/OUTPUT/
+          sha256sum $GITHUB_WORKSPACE/OUTPUT/* > $GITHUB_WORKSPACE/OUTPUT/SHA256SUMS.txt || true
           ls -lh $GITHUB_WORKSPACE/OUTPUT
 
-      - name: 8. Upload Hasil Build (ZIP)
+      - name: 9. Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HG680P-ZK7632-Kernel-Modules
+          name: HG680P-ZK7632-BOOT-KERNEL-MODULES
           path: ${{ github.workspace }}/OUTPUT/*
           retention-days: 14
