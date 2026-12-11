@@ -84,9 +84,19 @@ jobs:
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.l || true
 
-          # Patch error 'gvs' undeclared pada decoder VP9 Amlogic (vvp9.c)
-          sed -i 's/gvs->frame_dur = pbi->frame_dur;/\/\* gvs->frame_dur = pbi->frame_dur; \*\//g' drivers/amlogic/media/frame_provider/decoder/vp9/vvp9.c
-          sed -i 's/vstatus->bit_rate = gvs->bit_rate;/vstatus->bit_rate = 0;/g' drivers/amlogic/media/frame_provider/decoder/vp9/vvp9.c
+          # Deklarasikan struktur gvs stub di fungsi VP9 yang membutuhkannya (vvp9.c)
+          python3 -c '
+          import re, pathlib
+          p = pathlib.Path("drivers/amlogic/media/frame_provider/decoder/vp9/vvp9.c")
+          txt = p.read_text(errors="replace")
+          txt = re.sub(
+              r"(\b(?:prepare_display_buf|vvp9_dec_status)\s*\([^;{]*?\)\s*\{)",
+              r"\1\n\tstatic struct vdec_info gvs_stub;\n\tstruct vdec_info *gvs = &gvs_stub;",
+              txt,
+              flags=re.DOTALL
+          )
+          p.write_text(txt)
+          '
 
           # Aktifkan cfg80211 & tanam firmware MT7662U/MT7632U ke kernel
           ./scripts/config --enable CONFIG_CFG80211
