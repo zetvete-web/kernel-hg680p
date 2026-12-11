@@ -98,8 +98,10 @@ jobs:
           p.write_text(txt)
           '
 
-          # Aktifkan cfg80211, matikan modul DVB/TV tuner yang error, & tanam firmware MT7662U/MT7632U
+          # Aktifkan opsi inti (=y), matikan modul TV tuner, & tanam firmware MT7662U/MT7632U
           ./scripts/config --enable CONFIG_CFG80211
+          ./scripts/config --enable CONFIG_USB_PHY
+          ./scripts/config --enable CONFIG_INPUT_POLLDEV
           ./scripts/config --disable CONFIG_AMLOGIC_DVB
           ./scripts/config --disable CONFIG_AMLOGIC_DVB_COMPAT
           ./scripts/config --disable CONFIG_AMLOGIC_ATV_DEMOD
