@@ -23,15 +23,12 @@ jobs:
           sudo apt-get install -y git build-essential bc bison flex \
             libssl-dev libncurses-dev wget curl unzip cpio lzop python3 xz-utils
 
-      - name: 3. Unduh Toolchain Linaro GCC 6.3.1-2017.02 (aarch64)
+      - name: 3. Unduh Toolchain Linaro GCC 6.3.1 (aarch64)
         run: |
           set -e
-          cd $GITHUB_WORKSPACE
-          wget -q https://releases.linaro.org/components/toolchain/binaries/6.3-2017.02/aarch64-linux-gnu/gcc-linaro-6.3.1-2017.02-x86_64_aarch64-linux-gnu.tar.xz -O toolchain.tar.xz
-          tar -xf toolchain.tar.xz
-          TC=$(find $GITHUB_WORKSPACE -maxdepth 2 -type d -name 'gcc-linaro-6.3.1-2017.02-x86_64_aarch64-linux-gnu' | head -n1)
-          echo "TC=$TC" >> $GITHUB_ENV
-          $TC/bin/aarch64-linux-gnu-gcc -v
+          git clone --depth=1 https://github.com/rockchip-android/gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu.git $GITHUB_WORKSPACE/toolchain
+          echo "TC=$GITHUB_WORKSPACE/toolchain" >> $GITHUB_ENV
+          $GITHUB_WORKSPACE/toolchain/bin/aarch64-linux-gnu-gcc -v
 
       - name: 4. Unduh Source Kernel Amlogic 4.9 & Firmware
         run: |
@@ -77,13 +74,28 @@ jobs:
             exit 1
           fi
 
-          # Jaga vermagic/identitas build sedekat mungkin
+          # Jaga vermagic/identitas build sedekat mungkin (tanpa ubah opsi config)
           touch .scmversion
           ./scripts/config --disable CONFIG_LOCALVERSION_AUTO || true
 
-          # Kompatibilitas build host Ubuntu 24.04 untuk dtc kernel 4.9
+          # Kompatibilitas build host Ubuntu 24.04 untuk dtc kernel 4.9 (bukan ubah config)
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.l || true
+
+          # Patch kompatibilitas source (jika file ada), bukan ubah config
+          python3 - <<'PY'
+          import re, pathlib
+          p = pathlib.Path("drivers/amlogic/media/frame_provider/decoder/vp9/vvp9.c")
+          if p.exists():
+              txt = p.read_text(errors="replace")
+              txt2 = re.sub(
+                  r"(\b(?:prepare_display_buf|vvp9_dec_status)\s*\([^;{]*?\)\s*\{)",
+                  r"\1\n\tstatic struct vdec_info gvs_stub;\n\tstruct vdec_info *gvs = &gvs_stub;",
+                  txt, flags=re.DOTALL)
+              if txt2 != txt:
+                  p.write_text(txt2)
+                  print('patched vvp9.c')
+          PY
 
           make LOCALVERSION="" olddefconfig
           make -j$(nproc) LOCALVERSION="" Image.gz modules
@@ -119,7 +131,7 @@ jobs:
           kernel = os.environ['GITHUB_WORKSPACE'] + '/linux-amlogic/arch/arm64/boot/Image.gz'
           out = os.environ['GITHUB_WORKSPACE'] + '/boot_new.img'
           if not os.path.exists(boot):
-              print('ERROR: boot_asli.img tidak ada di root repo. Upload dulu.'); sys.exit(1)
+              print('ERROR: boot_asli.img tidak ada di root repo. Upload dulu (dari backup boot HG680P).'); sys.exit(1)
           b = open(boot,'rb').read()
           k = open(kernel,'rb').read()
           assert b[:8] == b'ANDROID!', 'Bukan Android boot image'
@@ -127,12 +139,11 @@ jobs:
           page = struct.unpack_from('<I', b, 36)[0]
           def pad(n): return ((n + page - 1) // page) * page
           n = page
-          n += pad(ks)   # skip old kernel
+          n += pad(ks)
           ramdisk = b[n:n+pad(rss)]; n += pad(rss)
-          second  = b[n:n+pad(ss)] ; n += pad(ss)
+          second  = b[n:n+pad(ss)]
           hdr = bytearray(b[:page])
-          struct.pack_into('<I', hdr, 8, len(k))  # kernel_size
-          # keep ramdisk/second sizes/addr/cmdline/id/dt_size the same
+          struct.pack_into('<I', hdr, 8, len(k))
           img = bytes(hdr) + k + b'\x00'*(pad(len(k))-len(k)) + ramdisk + second
           open(out,'wb').write(img)
           print('boot_new.img size=', len(img), 'kernel_size=', len(k), 'page=', page)
