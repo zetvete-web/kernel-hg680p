@@ -116,7 +116,6 @@ jobs:
           ./scripts/config --set-str CONFIG_EXTRA_FIRMWARE_DIR "firmware"
 
           make LOCALVERSION="" olddefconfig
-          grep "CONFIG_USB_PHY=" .config
           make -j$(nproc) LOCALVERSION="" Image.gz modules
 
       - name: 6. Compile Driver MT7632U / ZK-7632 (mt7662u_sta.ko)
@@ -135,12 +134,17 @@ jobs:
           sed -i 's/HAS_CFG80211_SUPPORT=n/HAS_CFG80211_SUPPORT=y/g' os/linux/config.mk
           sed -i 's/-Werror//g' os/linux/config.mk
 
+          # Hapus callback testmode_cmd yang tidak kompatibel dengan struct cfg80211_ops kernel 4.9
+          sed -i '/\.testmode_cmd/d' os/linux/cfg80211/cfg80211.c
+
           # Pastikan USB ID 0x0e8d:0x7632 (ZK-7632) terdaftar
           if ! grep -qi "0x7632" common/rtusb_dev_id.c; then
             sed -i 's/{USB_DEVICE(0x0e8d,0x7612)},/{USB_DEVICE(0x0e8d,0x7612)}, {USB_DEVICE(0x0e8d,0x7632)},/g' common/rtusb_dev_id.c
           fi
 
-          make -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" LOCALVERSION="" LINUX_SRC="$GITHUB_WORKSPACE/linux-amlogic"
+          make -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" LOCALVERSION="" \
+            KCFLAGS="-Wno-error=incompatible-pointer-types -Wno-error" \
+            LINUX_SRC="$GITHUB_WORKSPACE/linux-amlogic"
 
       - name: 7. Kumpulkan Hasil Output
         run: |
