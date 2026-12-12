@@ -104,6 +104,23 @@ jobs:
           ./scripts/config --disable CONFIG_AMLOGIC_DTV_DEMOD || true
           ./scripts/config --disable CONFIG_AMLOGIC_TUNER || true
 
+          # KECILKAN UKURAN kernel agar boot_new.img muat ke partisi boot (16MB)
+          # (debug symbols/tracing tidak diperlukan untuk boot/WiFi)
+          ./scripts/config --disable CONFIG_DEBUG_INFO || true
+          ./scripts/config --disable CONFIG_DEBUG_INFO_REDUCED || true
+          ./scripts/config --disable CONFIG_DEBUG_INFO_SPLIT || true
+          ./scripts/config --disable CONFIG_DEBUG_INFO_DWARF4 || true
+          ./scripts/config --disable CONFIG_KALLSYMS_ALL || true
+          ./scripts/config --disable CONFIG_SLUB_DEBUG || true
+          ./scripts/config --disable CONFIG_FTRACE || true
+          ./scripts/config --disable CONFIG_FUNCTION_TRACER || true
+          ./scripts/config --disable CONFIG_FUNCTION_GRAPH_TRACER || true
+          ./scripts/config --disable CONFIG_DYNAMIC_FTRACE || true
+          ./scripts/config --disable CONFIG_FUNCTION_PROFILER || true
+          ./scripts/config --disable CONFIG_FTRACE_SYSCALLS || true
+          ./scripts/config --disable CONFIG_STACK_TRACER || true
+          ./scripts/config --disable CONFIG_DEBUG_KERNEL || true
+
           # Pastikan USB PHY core aktif (symbol def_bool n bisa ter-drop oleh olddefconfig)
           sed -i '/^config USB_PHY$/{n;s/def_bool n/def_bool y/;}' drivers/usb/phy/Kconfig || true
           ./scripts/config --enable CONFIG_USB_PHY || true
@@ -116,6 +133,15 @@ jobs:
           ./scripts/config --enable CONFIG_INPUT_POLLDEV || true
           sed -i 's/^# CONFIG_USB_PHY is not set/CONFIG_USB_PHY=y/' .config || true
           grep -q '^CONFIG_USB_PHY=y' .config || echo 'CONFIG_USB_PHY=y' >> .config
+
+          # Tegaskan ulang opsi pengecilan ukuran setelah olddefconfig
+          ./scripts/config --disable CONFIG_DEBUG_INFO || true
+          ./scripts/config --disable CONFIG_KALLSYMS_ALL || true
+          ./scripts/config --disable CONFIG_FTRACE || true
+          ./scripts/config --disable CONFIG_FUNCTION_TRACER || true
+          ./scripts/config --disable CONFIG_FUNCTION_GRAPH_TRACER || true
+          ./scripts/config --disable CONFIG_DYNAMIC_FTRACE || true
+          ./scripts/config --disable CONFIG_SLUB_DEBUG || true
 
           make LOCALVERSION="" olddefconfig
           make -j$(nproc) LOCALVERSION="" Image.gz modules
@@ -166,7 +192,14 @@ jobs:
           struct.pack_into('<I', hdr, 8, len(k))
           img = bytes(hdr) + k + b'\x00'*(pad(len(k))-len(k)) + ramdisk + second
           open(out,'wb').write(img)
-          print('boot_new.img size=', len(img), 'kernel_size=', len(k), 'page=', page)
+          print('boot_asli.img size =', len(b))
+          print('boot_new.img  size =', len(img))
+          print('kernel Image.gz    =', len(k))
+          print('page=', page)
+          if len(img) > len(b):
+              print('ERROR: boot_new.img lebih besar dari boot_asli.img -> TIDAK MUAT partisi boot. Jangan flash.')
+              sys.exit(2)
+          print('OK: boot_new.img muat (<= ukuran boot asli).')
           PY
 
       - name: 8. Kumpulkan hasil
