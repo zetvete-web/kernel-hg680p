@@ -78,23 +78,68 @@ jobs:
             libssl-dev libncurses-dev wget curl unzip cpio lzop python3 \
             xz-utils rsync
 
-      - name: 3. Toolchain Linaro GCC 6.3.1 (2017.02, fallback 2017.05)
+      - name: 3. Toolchain aarch64 (Bootlin gcc 6.x -> ARM gcc 8.3 -> apt)
         run: |
           set -e
           TC="$GITHUB_WORKSPACE/toolchain"
-          mkdir -p "$TC"
-          URL="https://releases.linaro.org/components/toolchain/binaries/6.3-2017.02/aarch64-linux-gnu/gcc-linaro-6.3.1-2017.02-x86_64_aarch64-linux-gnu.tar.xz"
-          if wget -q --timeout=90 -O /tmp/tc.tar.xz "$URL"; then
-            echo "Toolchain: Linaro 6.3.1-2017.02 (persis vendor)"
-            tar -xJf /tmp/tc.tar.xz -C "$TC" --strip-components=1
-          else
-            echo "Toolchain: fallback mirror git 2017.05"
-            rm -rf "$TC"
-            git clone --depth=1 \
-              https://github.com/rockchip-android/gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu.git "$TC"
+          rm -rf "$TC"; mkdir -p "$TC"
+
+          # Server Linaro (releases/snapshots.linaro.org) sudah MATI dan
+          # mengembalikan halaman HTML dengan status 200. Karena itu arsip
+          # WAJIB divalidasi (tar -t) sebelum dipakai, bukan cuma cek wget.
+          try_dl () {
+            url="$1"; kind="$2"
+            rm -f /tmp/tc.dat
+            echo "COBA: $url"
+            if ! wget -q --timeout=150 -O /tmp/tc.dat "$url"; then
+              echo "  gagal unduh"; return 1
+            fi
+            sz=$(stat -c%s /tmp/tc.dat 2>/dev/null || echo 0)
+            echo "  ukuran: $sz byte"
+            [ "$sz" -gt 20000000 ] || { echo "  terlalu kecil -> bukan arsip"; return 1; }
+            if [ "$kind" = "xz" ]; then
+              tar -tJf /tmp/tc.dat >/dev/null 2>&1 || { echo "  bukan tar.xz valid"; return 1; }
+              tar -xJf /tmp/tc.dat -C "$TC" --strip-components=1
+            else
+              tar -tjf /tmp/tc.dat >/dev/null 2>&1 || { echo "  bukan tar.bz2 valid"; return 1; }
+              tar -xjf /tmp/tc.dat -C "$TC" --strip-components=1
+            fi
+            return 0
+          }
+
+          ok=0
+          # 1) Bootlin stable-2018.02-2 (gcc 6.x, paling dekat dgn vendor 6.3.1)
+          if try_dl "https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/aarch64--glibc--stable-2018.02-2.tar.bz2" bz2; then
+            ok=1
           fi
-          "$TC/bin/aarch64-linux-gnu-gcc" --version | head -n1
+          # 2) ARM GNU Toolchain 8.3-2019.03 (armkeil blob, masih hidup)
+          if [ $ok -ne 1 ]; then
+            rm -rf "$TC"; mkdir -p "$TC"
+            if try_dl "https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu-a/8.3-2019.03/binrel/gcc-arm-8.3-2019.03-x86_64-aarch64-linux-gnu.tar.xz" xz; then
+              ok=1
+            fi
+          fi
+          # 3) terakhir: compiler aarch64 dari apt
+          if [ $ok -ne 1 ]; then
+            echo "FALLBACK: gcc-aarch64-linux-gnu dari apt"
+            sudo apt-get install -y gcc-aarch64-linux-gnu
+            GCCBIN=$(command -v aarch64-linux-gnu-gcc)
+          else
+            GCCBIN="$TC/bin/aarch64-linux-gnu-gcc"
+            if [ ! -x "$GCCBIN" ]; then
+              GCCBIN=$(ls "$TC"/bin/*-gcc 2>/dev/null | grep -v -- '-gcc-[0-9]' | head -n1)
+            fi
+          fi
+          if [ ! -x "$GCCBIN" ]; then
+            echo "ERROR: compiler aarch64 tidak ditemukan"
+            ls -R "$TC/bin" 2>/dev/null | head -n 40
+            exit 1
+          fi
+          "$GCCBIN" --version | head -n1
+          PREFIX="${GCCBIN%gcc}"
           echo "TC=$TC" >> $GITHUB_ENV
+          echo "CROSS_COMPILE=$PREFIX" >> $GITHUB_ENV
+          echo "CROSS_COMPILE=$PREFIX"
 
       - name: 4. Fetch khadas/linux @ dbdbdff939d4
         run: |
@@ -119,7 +164,7 @@ jobs:
         run: |
           set -e
           export ARCH=arm64
-          export CROSS_COMPILE=$TC/bin/aarch64-linux-gnu-
+          # CROSS_COMPILE sudah di-export dari step 3 (prefix auto-deteksi)
           cd "$GITHUB_WORKSPACE/khadas-linux"
 
           # dtc kernel 4.9 vs host modern
@@ -151,7 +196,7 @@ jobs:
       - name: 6. Build vmlinux (best effort) -> Module.symvers ASLI
         run: |
           export ARCH=arm64
-          export CROSS_COMPILE=$TC/bin/aarch64-linux-gnu-
+          # CROSS_COMPILE sudah di-export dari step 3 (prefix auto-deteksi)
           cd "$GITHUB_WORKSPACE/khadas-linux"
           set +e
           make -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" \
@@ -173,7 +218,7 @@ jobs:
         run: |
           set -e
           export ARCH=arm64
-          export CROSS_COMPILE=$TC/bin/aarch64-linux-gnu-
+          # CROSS_COMPILE sudah di-export dari step 3 (prefix auto-deteksi)
           cd "$GITHUB_WORKSPACE/khadas-linux"
 
           make -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" modules_prepare || true
@@ -248,7 +293,7 @@ jobs:
         run: |
           set -e
           export ARCH=arm64
-          export CROSS_COMPILE=$TC/bin/aarch64-linux-gnu-
+          # CROSS_COMPILE sudah di-export dari step 3 (prefix auto-deteksi)
           D="$GITHUB_WORKSPACE/mt7632u_drv"
           git clone --depth=1 "$DRIVER_REPO" "$D"
           cd "$D"
@@ -321,7 +366,7 @@ jobs:
               print("  !! module_layout = 0x%08X (harus 0x4A8AE50D)" % ml)
           PY
           strings -a "$MOD" | grep -m1 '^vermagic=' || true
-          "${TC:-/nonexistent}/bin/aarch64-linux-gnu-size" "$MOD" 2>/dev/null || size "$MOD" || true
+          "${CROSS_COMPILE}size" "$MOD" 2>/dev/null || size "$MOD" || true
 
       - name: 10. Kumpulkan hasil
         if: always()
@@ -332,8 +377,9 @@ jobs:
           MOD=$(find "$GITHUB_WORKSPACE/mt7632u_drv" -name "mt7662u_sta.ko" 2>/dev/null | head -n1 || true)
           if [ -n "$MOD" ]; then
             cp "$MOD" "$OUT/mt7662u_sta_khadas.debug.ko"
-            if command -v "$TC/bin/aarch64-linux-gnu-objcopy" >/dev/null 2>&1; then
-              "$TC/bin/aarch64-linux-gnu-objcopy" --strip-debug \
+            OBJCOPY="${CROSS_COMPILE}objcopy"
+            if command -v "$OBJCOPY" >/dev/null 2>&1; then
+              "$OBJCOPY" --strip-debug \
                 "$OUT/mt7662u_sta_khadas.debug.ko" "$OUT/mt7662u_sta_khadas.ko" || \
                 cp "$MOD" "$OUT/mt7662u_sta_khadas.ko"
             else
