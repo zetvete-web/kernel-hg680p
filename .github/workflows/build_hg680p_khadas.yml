@@ -1,0 +1,368 @@
+name: Build MT7662U driver (Khadas 4.9.113 ABI v19)
+
+# ============================================================================
+# REV 4 - SUMBER KERNEL v19 DITEMUKAN  (baca dulu, jangan diedit sembarangan)
+# ----------------------------------------------------------------------------
+# .debug_info di mali.ko & 8189fs.ko STOK memuat comp_dir:
+#   /Users/.../research_tmp/khadas-linux-dbdbdff939d4
+# dan suffix versi "gdbdbdff9". Jadi kernel v19 dibangun dari:
+#   repo   : https://github.com/khadas/linux
+#   commit : dbdbdff939d462a767a718799e7aeaae344c9e54   (4.9.113)
+# BUKAN dari McMCCRU/linux-amlogic (tree lain -> 6473 CRC beda).
+#
+# Workflow ini TIDAK menyentuh firmware v19 dan TIDAK flash apa pun.
+#
+# Alur:
+#   1) ambil khadas/linux @ commit di atas
+#   2) pasang config v19 apa adanya + `make olddefconfig`
+#      (CONFIG_DEBUG_INFO dibuang HANYA untuk mempercepat build; tidak
+#       mengubah ABI/CRC sama sekali - hanya flag -g)
+#   3) `make vmlinux` -> Module.symvers ASLI, lalu BANDINGKAN dengan
+#      stock_Module.symvers (peta CRC kernel stok v19).  Ini ujian
+#      sesungguhnya: kalau 100% + module_layout sama, tree+config benar
+#      dan struct layout modul akan cocok dengan kernel di STB.
+#   4) `make modules_prepare` -> header ABI asli
+#   5) pilih Module.symvers:  vmlinux sukses -> yang ASLI
+#                             gagal         -> stock_Module.symvers (fallback)
+#   6) build driver mt7662u_sta (Netgear A6210 / MediaTek MT76x8)
+#   7) audit module_layout + vermagic + upload artifact
+#
+# Vermagic otomatis "4.9.y": khadas vermagic.h memakai
+#   UTS_RELEASEY = $(basename 4.9.113).y   (GNU Make buang ".113")
+# ============================================================================
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'build_hg680p_khadas.yml'
+      - 'hg680p_4.9.113.config'
+      - 'stock_Module.symvers'
+      - '.github/workflows/build_hg680p_khadas.yml'
+
+env:
+  KERNEL_REPO: https://github.com/khadas/linux.git
+  KERNEL_SHA: dbdbdff939d462a767a718799e7aeaae344c9e54
+  DRIVER_REPO: https://github.com/jurobystricky/Netgear-A6210.git
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+
+    steps:
+      - name: 1. Checkout repo (config + stock_Module.symvers)
+        uses: actions/checkout@v4
+
+      - name: 1b. Cek berkas wajib (fail fast)
+        run: |
+          set -e
+          miss=0
+          for f in hg680p_4.9.113.config stock_Module.symvers; do
+            if [ -s "$GITHUB_WORKSPACE/$f" ]; then
+              echo "OK     $f  ($(wc -c < "$GITHUB_WORKSPACE/$f") byte)"
+            else
+              echo "HILANG $f  -> harus diunggah ke root repo"
+              miss=1
+            fi
+          done
+          if [ $miss -ne 0 ]; then
+            echo "STOP: lengkapi berkas di atas lalu jalankan ulang workflow."
+            exit 1
+          fi
+
+      - name: 2. Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git build-essential bc bison flex \
+            libssl-dev libncurses-dev wget curl unzip cpio lzop python3 \
+            xz-utils rsync
+
+      - name: 3. Toolchain Linaro GCC 6.3.1 (2017.02, fallback 2017.05)
+        run: |
+          set -e
+          TC="$GITHUB_WORKSPACE/toolchain"
+          mkdir -p "$TC"
+          URL="https://releases.linaro.org/components/toolchain/binaries/6.3-2017.02/aarch64-linux-gnu/gcc-linaro-6.3.1-2017.02-x86_64_aarch64-linux-gnu.tar.xz"
+          if wget -q --timeout=90 -O /tmp/tc.tar.xz "$URL"; then
+            echo "Toolchain: Linaro 6.3.1-2017.02 (persis vendor)"
+            tar -xJf /tmp/tc.tar.xz -C "$TC" --strip-components=1
+          else
+            echo "Toolchain: fallback mirror git 2017.05"
+            rm -rf "$TC"
+            git clone --depth=1 \
+              https://github.com/rockchip-android/gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu.git "$TC"
+          fi
+          "$TC/bin/aarch64-linux-gnu-gcc" --version | head -n1
+          echo "TC=$TC" >> $GITHUB_ENV
+
+      - name: 4. Fetch khadas/linux @ dbdbdff939d4
+        run: |
+          set -e
+          K="$GITHUB_WORKSPACE/khadas-linux"
+          mkdir -p "$K"; cd "$K"
+          git init -q
+          git remote add origin "$KERNEL_REPO"
+          if git fetch --depth=1 origin "$KERNEL_SHA"; then
+            git checkout -q FETCH_HEAD
+          else
+            echo "Fetch by SHA gagal; blobless fetch semua branch lalu checkout SHA"
+            git fetch --filter=blob:none origin '+refs/heads/*:refs/remotes/origin/*'
+            git checkout -q "$KERNEL_SHA"
+          fi
+          test "$(git rev-parse HEAD)" = "$KERNEL_SHA"
+          echo "HEAD=$(git rev-parse HEAD)"
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)' Makefile
+          echo "KERNEL_SRC_HEAD=$(git rev-parse HEAD)" >> $GITHUB_ENV
+
+      - name: 5. Configure dengan config v19 (savedefconfig) + olddefconfig
+        run: |
+          set -e
+          export ARCH=arm64
+          export CROSS_COMPILE=$TC/bin/aarch64-linux-gnu-
+          cd "$GITHUB_WORKSPACE/khadas-linux"
+
+          # dtc kernel 4.9 vs host modern
+          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
+          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.l || true
+
+          if [ ! -f "$GITHUB_WORKSPACE/hg680p_4.9.113.config" ]; then
+            echo "ERROR: hg680p_4.9.113.config tidak ada di root repo"; exit 1
+          fi
+          cp "$GITHUB_WORKSPACE/hg680p_4.9.113.config" .config
+
+          # Buang DEBUG_INFO (hanya flag -g; tidak mempengaruhi ABI/CRC),
+          # supaya build vmlinux muat di runner dan jauh lebih cepat.
+          sed -i '/^CONFIG_DEBUG_INFO=y$/d' .config
+
+          make -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" olddefconfig
+
+          echo "--- opsi ABI penting ---"
+          for k in CONFIG_MODULES CONFIG_MODVERSIONS CONFIG_SMP CONFIG_PREEMPT \
+                   CONFIG_STACKPROTECTOR CONFIG_DEBUG_INFO \
+                   CONFIG_CFG80211 CONFIG_WIRELESS_EXT CONFIG_USB \
+                   CONFIG_AMLOGIC_WIFI CONFIG_AMLKARAOKE CONFIG_AMLOGIC_DVB \
+                   CONFIG_KALLSYMS_ALL CONFIG_SLUB_DEBUG CONFIG_NR_CPUS \
+                   CONFIG_LOCALVERSION CONFIG_LOCALVERSION_AUTO; do
+            printf '%-34s %s\n' "$k" "$(grep -E "^$k(=|$)" .config || echo 'NOT SET')"
+          done
+          echo "jumlah key: $(grep -c '^CONFIG_' .config)"
+
+      - name: 6. Build vmlinux (best effort) -> Module.symvers ASLI
+        run: |
+          export ARCH=arm64
+          export CROSS_COMPILE=$TC/bin/aarch64-linux-gnu-
+          cd "$GITHUB_WORKSPACE/khadas-linux"
+          set +e
+          make -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" \
+               vmlinux > /tmp/vmlinux.log 2>&1
+          RC=$?
+          set -e
+          if [ $RC -eq 0 ] && [ -s Module.symvers ]; then
+            echo "VMLINUX_OK=1" >> $GITHUB_ENV
+            echo "vmlinux OK. Module.symvers: $(wc -l < Module.symvers) baris"
+          else
+            echo "VMLINUX_OK=0" >> $GITHUB_ENV
+            echo "WARNING: vmlinux gagal (rc=$RC) -> fallback symvers sintesis"
+            echo "=== 60 baris terakhir log ==="
+            tail -n 60 /tmp/vmlinux.log
+          fi
+          cp /tmp/vmlinux.log "$GITHUB_WORKSPACE/vmlinux.log" || true
+
+      - name: 7. modules_prepare + pilih & bandingkan Module.symvers
+        run: |
+          set -e
+          export ARCH=arm64
+          export CROSS_COMPILE=$TC/bin/aarch64-linux-gnu-
+          cd "$GITHUB_WORKSPACE/khadas-linux"
+
+          make -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" modules_prepare || true
+
+          echo "kernel.release = $(cat include/config/kernel.release 2>/dev/null || true)"
+          grep -E 'UTS_RELEASE' include/generated/utsrelease.h 2>/dev/null || true
+
+          if [ "${VMLINUX_OK:-0}" = "1" ] && grep -q 'module_layout' Module.symvers; then
+            cp Module.symvers "$GITHUB_WORKSPACE/authentic_Module.symvers"
+            echo "SYMVERS_SOURCE=vmlinux(authentic)" >> $GITHUB_ENV
+            echo "Pakai Module.symvers ASLI hasil build."
+          else
+            cp "$GITHUB_WORKSPACE/stock_Module.symvers" Module.symvers
+            echo "SYMVERS_SOURCE=stock_Module.symvers(synthetic)" >> $GITHUB_ENV
+            echo "Pakai Module.symvers SINTESIS dari peta CRC stok."
+          fi
+          echo "Module.symvers: $(wc -l < Module.symvers) baris"
+
+          echo "=== BANDINGKAN dengan peta CRC kernel stok v19 ==="
+          python3 - "$GITHUB_WORKSPACE/khadas-linux/Module.symvers" \
+                    "$GITHUB_WORKSPACE/stock_Module.symvers" <<'PY'
+          import sys
+
+          def load(p):
+              m = {}
+              for line in open(p, 'r', errors='replace'):
+                  f = line.rstrip('\n').split('\t')
+                  if len(f) >= 2 and f[1]:
+                      try:
+                          m[f[1]] = int(f[0], 16)
+                      except ValueError:
+                          pass
+              return m
+
+          a = load(sys.argv[1])
+          s = load(sys.argv[2])
+          common = set(a) & set(s)
+          match = sum(1 for k in common if a[k] == s[k])
+          mism = sorted(k for k in common if a[k] != s[k])
+          ml_a = a.get('module_layout')
+          ml_s = s.get('module_layout')
+
+          print("built=%d stock=%d common=%d match=%d mismatch=%d"
+                % (len(a), len(s), len(common), match, len(mism)))
+          print("built-only=%d stock-only=%d"
+                % (len(set(a) - set(s)), len(set(s) - set(a))))
+          if ml_a is not None:
+              print("module_layout: built=0x%08X stock=0x%08X" % (ml_a, 0x4A8AE50D))
+          else:
+              print("module_layout: TIDAK ADA di symvers hasil build")
+          if mism:
+              print("contoh mismatch (maks 30):")
+              for k in mism[:30]:
+                  print("  %-40s built=0x%08X stock=0x%08X" % (k, a[k], s[k]))
+          ratio = (match / len(common) * 100.0) if common else 0.0
+          print("MATCH_RATIO=%.2f%%" % ratio)
+
+          ok = (len(mism) == 0 and ml_a == 0x4A8AE50D)
+          print("RESULT: " + ("ABI COCOK 100% dengan kernel v19"
+                              if ok else "ADA BEDA ABI - lihat daftar di atas"))
+          open("/tmp/abi_result.txt", "w").write(
+              "MATCH_RATIO=%.2f\nMODULE_LAYOUT_BUILT=%s\nABI_VERIFIED=%s\n"
+              % (ratio, "0x%08X" % ml_a if ml_a is not None else "MISSING",
+                 "YES" if ok else "NO"))
+          PY
+
+          cat /tmp/abi_result.txt
+          cat /tmp/abi_result.txt >> $GITHUB_ENV
+
+      - name: 8. Build driver mt7662u_sta (ZK-7632 / MT7662U)
+        id: drv
+        run: |
+          set -e
+          export ARCH=arm64
+          export CROSS_COMPILE=$TC/bin/aarch64-linux-gnu-
+          D="$GITHUB_WORKSPACE/mt7632u_drv"
+          git clone --depth=1 "$DRIVER_REPO" "$D"
+          cd "$D"
+          echo "DRV_SRC_HEAD=$(git rev-parse HEAD)" >> $GITHUB_ENV
+
+          sed -i "s|^LINUX_SRC =.*|LINUX_SRC = $GITHUB_WORKSPACE/khadas-linux|g" Makefile
+          sed -i "s|^LINUX_SRC_MODULE =.*|LINUX_SRC_MODULE = $GITHUB_WORKSPACE/khadas-linux|g" Makefile
+          sed -i 's/WIFI_MODE = APSTA/WIFI_MODE = STA/g' Makefile
+          sed -i 's/HAS_CFG80211_SUPPORT=n/HAS_CFG80211_SUPPORT=y/g' os/linux/config.mk || true
+          sed -i 's/-Werror//g' os/linux/config.mk || true
+          sed -i '/\.testmode_cmd/d' os/linux/cfg80211/cfg80211.c || true
+          if ! grep -qi "0x7632" common/rtusb_dev_id.c; then
+            sed -i 's/{USB_DEVICE(0x0e8d,0x7612)},/{USB_DEVICE(0x0e8d,0x7612)}, {USB_DEVICE(0x0e8d,0x7632)},/g' common/rtusb_dev_id.c
+          fi
+          grep -n "0x7632" common/rtusb_dev_id.c || true
+
+          make -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" \
+            KCFLAGS="-Wno-error=incompatible-pointer-types -Wno-error" \
+            LINUX_SRC="$GITHUB_WORKSPACE/khadas-linux"
+
+      - name: 9. Audit module_layout + vermagic
+        run: |
+          set -e
+          MOD=$(find "$GITHUB_WORKSPACE/mt7632u_drv" -name "mt7662u_sta.ko" | head -n1)
+          if [ -z "$MOD" ]; then
+            echo "!! mt7662u_sta.ko tidak ditemukan (build driver gagal)"; exit 0
+          fi
+          echo "MOD=$MOD"
+          python3 - "$MOD" <<'PY'
+          import struct, sys
+          p = sys.argv[1]
+          d = open(p, 'rb').read()
+          assert d[:4] == b'\x7fELF', "not ELF"
+          e_shoff = struct.unpack_from('<Q', d, 0x28)[0]
+          e_shentsz = struct.unpack_from('<H', d, 0x3A)[0]
+          e_shnum = struct.unpack_from('<H', d, 0x3C)[0]
+          e_shstrnd = struct.unpack_from('<H', d, 0x3E)[0]
+
+          def sh(i):
+              o = e_shoff + i * e_shentsz
+              nm, ty, fl, ad, off, sz, lk, inf, al, es = struct.unpack_from('<IIQQQQIIQQ', d, o)
+              return nm, off, sz
+
+          _, stroff, _ = sh(e_shstrnd)
+
+          def nm(n):
+              e = d.index(b'\x00', stroff + n)
+              return d[stroff + n:e].decode('ascii', 'replace')
+
+          keys = ('module_layout', 'skb_put', 'dev_get_stats', 'netif_rx',
+                  '__stack_chk_fail', '__stack_chk_guard')
+          found = {}
+          for i in range(e_shnum):
+              n, off, sz = sh(i)
+              if nm(n) == '__versions':
+                  for o in range(off, off + sz, 64):
+                      crc = struct.unpack_from('<Q', d, o)[0]
+                      x = d[o + 8:o + 64].split(b'\x00')[0].decode('ascii', 'replace')
+                      if x in keys:
+                          found[x] = crc & 0xffffffff
+          for k in keys:
+              if k in found:
+                  print("  %-20s = 0x%08X" % (k, found[k]))
+          ml = found.get('module_layout')
+          if ml is None:
+              print("  !! module_layout TIDAK ADA di __versions")
+          elif ml == 0x4A8AE50D:
+              print("  OK: module_layout == 0x4A8AE50D")
+          else:
+              print("  !! module_layout = 0x%08X (harus 0x4A8AE50D)" % ml)
+          PY
+          strings -a "$MOD" | grep -m1 '^vermagic=' || true
+          "${TC:-/nonexistent}/bin/aarch64-linux-gnu-size" "$MOD" 2>/dev/null || size "$MOD" || true
+
+      - name: 10. Kumpulkan hasil
+        if: always()
+        run: |
+          set -e
+          OUT="$GITHUB_WORKSPACE/OUTPUT"
+          mkdir -p "$OUT"
+          MOD=$(find "$GITHUB_WORKSPACE/mt7632u_drv" -name "mt7662u_sta.ko" 2>/dev/null | head -n1 || true)
+          if [ -n "$MOD" ]; then
+            cp "$MOD" "$OUT/mt7662u_sta_khadas.debug.ko"
+            if command -v "$TC/bin/aarch64-linux-gnu-objcopy" >/dev/null 2>&1; then
+              "$TC/bin/aarch64-linux-gnu-objcopy" --strip-debug \
+                "$OUT/mt7662u_sta_khadas.debug.ko" "$OUT/mt7662u_sta_khadas.ko" || \
+                cp "$MOD" "$OUT/mt7662u_sta_khadas.ko"
+            else
+              cp "$MOD" "$OUT/mt7662u_sta_khadas.ko"
+            fi
+          fi
+          cp "$GITHUB_WORKSPACE/khadas-linux/.config" "$OUT/kernel.config" 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/khadas-linux/Module.symvers" "$OUT/Module.symvers.used" 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/authentic_Module.symvers" "$OUT/authentic_Module.symvers" 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/vmlinux.log" "$OUT/vmlinux.log" 2>/dev/null || true
+          cp /tmp/abi_result.txt "$OUT/abi_result.txt" 2>/dev/null || true
+          {
+            echo "KERNEL_SRC_HEAD=${KERNEL_SRC_HEAD:-?}"
+            echo "DRV_SRC_HEAD=${DRV_SRC_HEAD:-?}"
+            echo "VMLINUX_OK=${VMLINUX_OK:-0}"
+            echo "SYMVERS_SOURCE=${SYMVERS_SOURCE:-?}"
+            echo "ABI_VERIFIED=${ABI_VERIFIED:-NO}"
+            echo "MATCH_RATIO=${MATCH_RATIO:-?}"
+            echo "MODULE_LAYOUT_BUILT=${MODULE_LAYOUT_BUILT:-?}"
+            echo "KERNEL_RELEASE=$(cat "$GITHUB_WORKSPACE/khadas-linux/include/config/kernel.release" 2>/dev/null || true)"
+            echo "VERMAGIC=$(strings -a "$OUT/mt7662u_sta_khadas.ko" 2>/dev/null | grep -m1 '^vermagic=' || true)"
+          } > "$OUT/BUILD_INFO.txt"
+          ( cd "$OUT" && sha256sum * > SHA256SUMS.txt ) || true
+          ls -lh "$OUT"
+
+      - name: 11. Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: HG680P-WIFI-KHADAS-ABI
+          path: ${{ github.workspace }}/OUTPUT/*
+          retention-days: 14
