@@ -1,14 +1,5 @@
 name: Build Kernel 4.9.113 & Driver ZK-7632 (ABI-faithful)
 
-# Tujuan build ini: menghasilkan mt7662u_sta.ko yang ABI-nya SAMA dengan
-# kernel v19 (4.9.113) di STB, supaya probe driver tidak panic.
-#
-# Perbedaan penting vs workflow lama:
-#  - TIDAK ada blok "kecilkan kernel" (disable DEBUG_INFO/KALLSYMS_ALL/FTRACE/
-#    FUNCTION_TRACER/SLUB_DEBUG). Blok itulah penyebab 67 dari 146 CRC
-#    __versions module tidak cocok dengan kernel stock.
-#  - Config yang dipakai = config v19 apa adanya (hg680p_4.9.113.config).
-
 on:
   workflow_dispatch:
   push:
@@ -110,15 +101,21 @@ jobs:
           ./scripts/config --disable CONFIG_AMLOGIC_TUNER || true
 
           # USB PHY core: v19 punya CONFIG_USB_PHY=y, pastikan tidak ter-drop
+          # INPUT_POLLDEV dibutuhkan driver keypad Amlogic saat link vmlinux
+          # (bukan bagian ABI net/usb, aman di-enable)
           sed -i '/^config USB_PHY$/{n;s/def_bool n/def_bool y/;}' drivers/usb/phy/Kconfig || true
           ./scripts/config --enable CONFIG_USB_PHY || true
+          ./scripts/config --enable CONFIG_INPUT_POLLDEV || true
 
           make LOCALVERSION="" olddefconfig
 
-          # Tegaskan ulang USB_PHY setelah olddefconfig
+          # Tegaskan ulang USB_PHY + INPUT_POLLDEV setelah olddefconfig
           ./scripts/config --enable CONFIG_USB_PHY || true
+          ./scripts/config --enable CONFIG_INPUT_POLLDEV || true
           sed -i 's/^# CONFIG_USB_PHY is not set/CONFIG_USB_PHY=y/' .config || true
           grep -q '^CONFIG_USB_PHY=y' .config || echo 'CONFIG_USB_PHY=y' >> .config
+          sed -i 's/^# CONFIG_INPUT_POLLDEV is not set/CONFIG_INPUT_POLLDEV=y/' .config || true
+          grep -q '^CONFIG_INPUT_POLLDEV=y' .config || echo 'CONFIG_INPUT_POLLDEV=y' >> .config
 
           # Bukti untuk audit: bandingkan config final vs config v19 yang diminta
           mkdir -p $GITHUB_WORKSPACE/OUTPUT
