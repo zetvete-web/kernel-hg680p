@@ -1,12 +1,19 @@
-name: Build Kernel 4.9.113 & Driver ZK-7632 (HG680P)
+name: Build Kernel 4.9.113 & Driver ZK-7632 (ABI-faithful)
+
+# Tujuan build ini: menghasilkan mt7662u_sta.ko yang ABI-nya SAMA dengan
+# kernel v19 (4.9.113) di STB, supaya probe driver tidak panic.
+#
+# Perbedaan penting vs workflow lama:
+#  - TIDAK ada blok "kecilkan kernel" (disable DEBUG_INFO/KALLSYMS_ALL/FTRACE/
+#    FUNCTION_TRACER/SLUB_DEBUG). Blok itulah penyebab 67 dari 146 CRC
+#    __versions module tidak cocok dengan kernel stock.
+#  - Config yang dipakai = config v19 apa adanya (hg680p_4.9.113.config).
 
 on:
   workflow_dispatch:
   push:
     paths:
       - '*.config*'
-      - '*.gz'
-      - 'boot_asli.img'
       - '.github/workflows/build_hg680p.yml'
 
 jobs:
@@ -34,6 +41,7 @@ jobs:
         run: |
           set -e
           git clone --depth=1 https://github.com/McMCCRU/linux-amlogic.git $GITHUB_WORKSPACE/linux-amlogic
+          ( cd $GITHUB_WORKSPACE/linux-amlogic && echo "KERNEL_SRC_HEAD=$(git rev-parse HEAD)" >> $GITHUB_ENV )
           mkdir -p $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek
           curl -fL -o $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/mt7662u.bin \
             https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7662u.bin
@@ -41,7 +49,7 @@ jobs:
             https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7662u_rom_patch.bin
           ls -lh $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/
 
-      - name: 5. Siapkan config HG680P & Compile Kernel
+      - name: 5. Siapkan config HG680P (v19 apa adanya) & Compile
         run: |
           set -e
           export ARCH=arm64
@@ -65,16 +73,12 @@ jobs:
             else
               cp "$FOUND_CFG" .config
             fi
-          elif [ -f "$GITHUB_WORKSPACE/boot_asli.img" ]; then
-            echo "Mengekstrak config dari boot_asli.img..."
-            chmod +x scripts/extract-ikconfig
-            ./scripts/extract-ikconfig "$GITHUB_WORKSPACE/boot_asli.img" > .config
           else
-            echo "ERROR: config/boot_asli.img tidak ditemukan"
+            echo "ERROR: config tidak ditemukan (hg680p_4.9.113.config)"
             exit 1
           fi
 
-          # Jaga identitas build
+          # Identitas build: release harus tetap 4.9.y seperti kernel stock
           touch .scmversion
           ./scripts/config --disable CONFIG_LOCALVERSION_AUTO || true
 
@@ -82,7 +86,7 @@ jobs:
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.l || true
 
-          # Patch source vvp9 (kompatibilitas build) jika ada
+          # Patch source vvp9 (kompatibilitas compile, tidak mengubah ABI net/usb)
           python3 - <<'PY'
           import re, pathlib
           p = pathlib.Path("drivers/amlogic/media/frame_provider/decoder/vp9/vvp9.c")
@@ -97,61 +101,49 @@ jobs:
                   print('patched vvp9.c')
           PY
 
-          # Nonaktifkan modul DVB Amlogic yang tidak cocok dengan source generic ini
+          # Hanya driver DVB Amlogic vendor yang tidak ada di source generic ini.
+          # (Tidak menyentuh opsi tracing/kallsyms/slub yang mempengaruhi ABI.)
           ./scripts/config --disable CONFIG_AMLOGIC_DVB || true
           ./scripts/config --disable CONFIG_AMLOGIC_DVB_COMPAT || true
           ./scripts/config --disable CONFIG_AMLOGIC_ATV_DEMOD || true
           ./scripts/config --disable CONFIG_AMLOGIC_DTV_DEMOD || true
           ./scripts/config --disable CONFIG_AMLOGIC_TUNER || true
 
-          # KECILKAN UKURAN kernel agar boot_new.img muat ke partisi boot (16MB)
-          # (debug symbols/tracing tidak diperlukan untuk boot/WiFi)
-          ./scripts/config --disable CONFIG_DEBUG_INFO || true
-          ./scripts/config --disable CONFIG_DEBUG_INFO_REDUCED || true
-          ./scripts/config --disable CONFIG_DEBUG_INFO_SPLIT || true
-          ./scripts/config --disable CONFIG_DEBUG_INFO_DWARF4 || true
-          ./scripts/config --disable CONFIG_KALLSYMS_ALL || true
-          ./scripts/config --disable CONFIG_SLUB_DEBUG || true
-          ./scripts/config --disable CONFIG_FTRACE || true
-          ./scripts/config --disable CONFIG_FUNCTION_TRACER || true
-          ./scripts/config --disable CONFIG_FUNCTION_GRAPH_TRACER || true
-          ./scripts/config --disable CONFIG_DYNAMIC_FTRACE || true
-          ./scripts/config --disable CONFIG_FUNCTION_PROFILER || true
-          ./scripts/config --disable CONFIG_FTRACE_SYSCALLS || true
-          ./scripts/config --disable CONFIG_STACK_TRACER || true
-          ./scripts/config --disable CONFIG_DEBUG_KERNEL || true
-
-          # Pastikan USB PHY core aktif (symbol def_bool n bisa ter-drop oleh olddefconfig)
+          # USB PHY core: v19 punya CONFIG_USB_PHY=y, pastikan tidak ter-drop
           sed -i '/^config USB_PHY$/{n;s/def_bool n/def_bool y/;}' drivers/usb/phy/Kconfig || true
           ./scripts/config --enable CONFIG_USB_PHY || true
-          ./scripts/config --enable CONFIG_INPUT_POLLDEV || true
 
           make LOCALVERSION="" olddefconfig
 
-          # Tegaskan ulang setelah olddefconfig
+          # Tegaskan ulang USB_PHY setelah olddefconfig
           ./scripts/config --enable CONFIG_USB_PHY || true
-          ./scripts/config --enable CONFIG_INPUT_POLLDEV || true
           sed -i 's/^# CONFIG_USB_PHY is not set/CONFIG_USB_PHY=y/' .config || true
           grep -q '^CONFIG_USB_PHY=y' .config || echo 'CONFIG_USB_PHY=y' >> .config
 
-          # Tegaskan ulang opsi pengecilan ukuran setelah olddefconfig
-          ./scripts/config --disable CONFIG_DEBUG_INFO || true
-          ./scripts/config --disable CONFIG_KALLSYMS_ALL || true
-          ./scripts/config --disable CONFIG_FTRACE || true
-          ./scripts/config --disable CONFIG_FUNCTION_TRACER || true
-          ./scripts/config --disable CONFIG_FUNCTION_GRAPH_TRACER || true
-          ./scripts/config --disable CONFIG_DYNAMIC_FTRACE || true
-          ./scripts/config --disable CONFIG_SLUB_DEBUG || true
+          # Bukti untuk audit: bandingkan config final vs config v19 yang diminta
+          mkdir -p $GITHUB_WORKSPACE/OUTPUT
+          grep -E '^CONFIG_[A-Za-z0-9_]+=' "$FOUND_CFG" | sort > /tmp/want.cfg || true
+          grep -E '^CONFIG_[A-Za-z0-9_]+=' .config | sort > /tmp/got.cfg || true
+          { echo "=== keys diminta tapi hilang/berubah di config final ===";
+            diff /tmp/want.cfg /tmp/got.cfg || true; } > $GITHUB_WORKSPACE/OUTPUT/config_diff.txt
 
-          make LOCALVERSION="" olddefconfig
+          # Konfirmasi opsi ABI penting masih ON
+          for k in CONFIG_TRACEPOINTS CONFIG_TRACING CONFIG_FTRACE CONFIG_FUNCTION_TRACER \
+                   CONFIG_KALLSYMS_ALL CONFIG_SLUB_DEBUG CONFIG_CC_STACKPROTECTOR_STRONG \
+                   CONFIG_XPS CONFIG_RPS CONFIG_BQL CONFIG_WIRELESS_EXT CONFIG_MODVERSIONS; do
+            printf '%-40s %s\n' "$k" "$(grep -E "^$k=" .config || echo 'NOT SET/MISSING')" \
+              | tee -a $GITHUB_WORKSPACE/OUTPUT/config_diff.txt
+          done
+
           make -j$(nproc) LOCALVERSION="" Image.gz modules
 
-      - name: 6. Compile Driver MT7632U/ZK-7632 (cocok dengan kernel build ini)
+      - name: 6. Compile Driver MT7632U/ZK-7632 (source & config sama dengan kernel)
         run: |
           set -e
           export ARCH=arm64
           export CROSS_COMPILE=$TC/bin/aarch64-linux-gnu-
           git clone --depth=1 https://github.com/jurobystricky/Netgear-A6210.git $GITHUB_WORKSPACE/mt7632u_drv
+          ( cd $GITHUB_WORKSPACE/mt7632u_drv && echo "DRV_SRC_HEAD=$(git rev-parse HEAD)" >> $GITHUB_ENV )
           cd $GITHUB_WORKSPACE/mt7632u_drv
 
           sed -i "s|^LINUX_SRC =.*|LINUX_SRC = $GITHUB_WORKSPACE/linux-amlogic|g" Makefile
@@ -168,56 +160,35 @@ jobs:
             KCFLAGS="-Wno-error=incompatible-pointer-types -Wno-error" \
             LINUX_SRC="$GITHUB_WORKSPACE/linux-amlogic"
 
-      - name: 7. Repack boot_new.img (pakai ramdisk/second dari boot_asli.img)
-        run: |
-          set -e
-          python3 - <<'PY'
-          import os, struct, sys
-          boot = os.environ['GITHUB_WORKSPACE'] + '/boot_asli.img'
-          kernel = os.environ['GITHUB_WORKSPACE'] + '/linux-amlogic/arch/arm64/boot/Image.gz'
-          out = os.environ['GITHUB_WORKSPACE'] + '/boot_new.img'
-          if not os.path.exists(boot):
-              print('ERROR: boot_asli.img tidak ada di root repo. Upload dulu (dari backup boot HG680P).'); sys.exit(1)
-          b = open(boot,'rb').read()
-          k = open(kernel,'rb').read()
-          assert b[:8] == b'ANDROID!', 'Bukan Android boot image'
-          ks, rss, ss = struct.unpack_from('<III', b, 8)
-          page = struct.unpack_from('<I', b, 36)[0]
-          def pad(n): return ((n + page - 1) // page) * page
-          n = page
-          n += pad(ks)
-          ramdisk = b[n:n+pad(rss)]; n += pad(rss)
-          second  = b[n:n+pad(ss)]
-          hdr = bytearray(b[:page])
-          struct.pack_into('<I', hdr, 8, len(k))
-          img = bytes(hdr) + k + b'\x00'*(pad(len(k))-len(k)) + ramdisk + second
-          open(out,'wb').write(img)
-          print('boot_asli.img size =', len(b))
-          print('boot_new.img  size =', len(img))
-          print('kernel Image.gz    =', len(k))
-          print('page=', page)
-          if len(img) > len(b):
-              print('ERROR: boot_new.img lebih besar dari boot_asli.img -> TIDAK MUAT partisi boot. Jangan flash.')
-              sys.exit(2)
-          print('OK: boot_new.img muat (<= ukuran boot asli).')
-          PY
-
-      - name: 8. Kumpulkan hasil
+      - name: 7. Kumpulkan hasil (module + peta simbol + config)
         run: |
           set -e
           mkdir -p $GITHUB_WORKSPACE/OUTPUT
-          cp $GITHUB_WORKSPACE/linux-amlogic/arch/arm64/boot/Image.gz $GITHUB_WORKSPACE/OUTPUT/
+          cp $GITHUB_WORKSPACE/linux-amlogic/arch/arm64/boot/Image.gz $GITHUB_WORKSPACE/OUTPUT/ || true
           cp $GITHUB_WORKSPACE/linux-amlogic/.config $GITHUB_WORKSPACE/OUTPUT/kernel.config
           cp $GITHUB_WORKSPACE/linux-amlogic/System.map $GITHUB_WORKSPACE/OUTPUT/ || true
-          cp $GITHUB_WORKSPACE/boot_new.img $GITHUB_WORKSPACE/OUTPUT/
-          find $GITHUB_WORKSPACE/mt7632u_drv -name "*.ko" -exec cp {} $GITHUB_WORKSPACE/OUTPUT/ \;
-          cp $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/*.bin $GITHUB_WORKSPACE/OUTPUT/
+          cp $GITHUB_WORKSPACE/linux-amlogic/Module.symvers $GITHUB_WORKSPACE/OUTPUT/ || true
+
+          MOD=$(find $GITHUB_WORKSPACE/mt7632u_drv -name "mt7662u_sta.ko" | head -n1)
+          echo "MOD=$MOD"
+          cp "$MOD" $GITHUB_WORKSPACE/OUTPUT/mt7662u_sta.ko
+          cp "$MOD" $GITHUB_WORKSPACE/OUTPUT/mt7662u_sta.debug.ko
+          "$TC/bin/aarch64-linux-gnu-objcopy" --strip-debug $GITHUB_WORKSPACE/OUTPUT/mt7662u_sta.ko || true
+
+          cp $GITHUB_WORKSPACE/linux-amlogic/firmware/mediatek/*.bin $GITHUB_WORKSPACE/OUTPUT/ || true
+
+          {
+            echo "KERNEL_SRC_HEAD=${KERNEL_SRC_HEAD:-?}"
+            echo "DRV_SRC_HEAD=${DRV_SRC_HEAD:-?}"
+            echo "VERMAGIC=$(modinfo -F vermagic $GITHUB_WORKSPACE/OUTPUT/mt7662u_sta.debug.ko 2>/dev/null || true)"
+          } > $GITHUB_WORKSPACE/OUTPUT/BUILD_INFO.txt
+
           sha256sum $GITHUB_WORKSPACE/OUTPUT/* > $GITHUB_WORKSPACE/OUTPUT/SHA256SUMS.txt || true
           ls -lh $GITHUB_WORKSPACE/OUTPUT
 
-      - name: 9. Upload Artifact
+      - name: 8. Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HG680P-ZK7632-BOOT-KERNEL-MODULES
+          name: HG680P-WIFI-ABIFAITHFUL
           path: ${{ github.workspace }}/OUTPUT/*
           retention-days: 14
