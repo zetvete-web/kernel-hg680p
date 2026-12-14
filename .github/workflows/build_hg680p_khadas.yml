@@ -343,6 +343,19 @@ jobs:
           p.write_text(s.replace(old, new))
           print('lane2 patch C ok: RTUSB_URB_ALLOC_BUFFER GFP_ATOMIC->GFP_KERNEL')
           PY
+          # Patch D: STA profile path -> /data/local/tmp (writable, no overlay needed).
+          # Stock path /etc/Wireless/RT2870STA/RT2870STA.dat cannot be created on
+          # this ROM (ro /system + fork Magisk fails nested new dirs in overlay).
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('include/os/rt_linux.h')
+          s = p.read_text()
+          old = "#define STA_PROFILE_PATH\t\t\"/etc/Wireless/RT2870STA/RT2870STA.dat\""
+          new = "#define STA_PROFILE_PATH\t\t\"/data/local/tmp/RT2870STA.dat\""
+          assert old in s, 'STA_PROFILE_PATH define not found'
+          p.write_text(s.replace(old, new))
+          print('lane2 patch D ok: STA_PROFILE_PATH -> /data/local/tmp/RT2870STA.dat')
+          PY
           # === end lane2 patches ===
           echo "DRV_SRC_HEAD=$(git rev-parse HEAD)" >> $GITHUB_ENV
 
