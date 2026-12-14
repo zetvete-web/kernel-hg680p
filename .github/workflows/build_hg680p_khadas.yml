@@ -226,15 +226,18 @@ jobs:
           echo "kernel.release = $(cat include/config/kernel.release 2>/dev/null || true)"
           grep -E 'UTS_RELEASE' include/generated/utsrelease.h 2>/dev/null || true
 
+          # Selalu simpan hasil vmlinux (bila ada) untuk laporan perbandingan,
+          # TAPI untuk kompilasi driver pakai stock_Module.symvers agar CRC modul
+          # = CRC kernel v19 yang berjalan di STB (syarat agar insmod diterima).
+          # Risiko sisa: layout struct di header khadas-clean bisa beda dari
+          # kernel v19 "-dirty" vendor -> bisa panic saat probe (bukan saat load).
           if [ "${VMLINUX_OK:-0}" = "1" ] && grep -q 'module_layout' Module.symvers; then
             cp Module.symvers "$GITHUB_WORKSPACE/authentic_Module.symvers"
-            echo "SYMVERS_SOURCE=vmlinux(authentic)" >> $GITHUB_ENV
-            echo "Pakai Module.symvers ASLI hasil build."
-          else
-            cp "$GITHUB_WORKSPACE/stock_Module.symvers" Module.symvers
-            echo "SYMVERS_SOURCE=stock_Module.symvers(synthetic)" >> $GITHUB_ENV
-            echo "Pakai Module.symvers SINTESIS dari peta CRC stok."
+            echo "AUTHENTIC_SYMVERS_SAVED=1" >> $GITHUB_ENV
           fi
+          cp "$GITHUB_WORKSPACE/stock_Module.symvers" Module.symvers
+          echo "SYMVERS_SOURCE=stock_Module.symvers(forced-for-v19)" >> $GITHUB_ENV
+          echo "Pakai Module.symvers STOK v19 (CRC dipaksa cocok kernel STB)."
           echo "Module.symvers: $(wc -l < Module.symvers) baris"
 
           echo "=== BANDINGKAN dengan peta CRC kernel stok v19 ==="
@@ -297,6 +300,36 @@ jobs:
           D="$GITHUB_WORKSPACE/mt7632u_drv"
           git clone --depth=1 "$DRIVER_REPO" "$D"
           cd "$D"
+          # === lane2 safety/diag patches (do NOT touch firmware/v19) ===
+          # Patch A: RTMPAllocAdapterBlock() allocates pAd via vmalloc() but its
+          # own error path frees it with os_free_mem() (=kfree). On probe alloc
+          # failure this causes "kernel BUG at kfree" panic (seen on v19 UART).
+          # Fix: vfree(pAd). (RTMPFreeAdapter() already uses RtmpOsVfree(pAd).)
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('common/rtmp_init.c')
+          s = p.read_text()
+          old = """\t\tif (pAd != NULL) {\n\t\t\tif (pAd->stats != NULL)\n\t\t\t\tos_free_mem(pAd->stats);\n\n\t\t\tif (pAd->iw_stats != NULL)\n\t\t\t\tos_free_mem(pAd->iw_stats);\n\n\t\t\tos_free_mem(pAd);\n\t\t}"""
+          new = """\t\tif (pAd != NULL) {\n\t\t\tif (pAd->stats != NULL)\n\t\t\t\tos_free_mem(pAd->stats);\n\n\t\t\tif (pAd->iw_stats != NULL)\n\t\t\t\tos_free_mem(pAd->iw_stats);\n\n\t\t\tvfree(pAd); /* lane2: allocated by vmalloc() */\n\t\t}"""
+          assert old in s, 'rtmp_init.c alloc/free mismatch pattern not found'
+          p.write_text(s.replace(old, new))
+          print('lane2 patch A ok: rtmp_init.c vmalloc/vfree')
+          PY
+
+          # Patch B: log alloc length when USB bulk buffer alloc fails (diag).
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('common/cmm_mac_usb.c')
+          s = p.read_text()
+          old = """\t*ppXBuffer = RTUSB_URB_ALLOC_BUFFER(pObj->pUsb_Dev, bufLen, pDmaAddr);\n\tif (*ppXBuffer == NULL) {\n\t\tDBGPRINT(RT_DEBUG_ERROR, ("<-- ERROR in Alloc Bulk buffer for %s!\\n", pBufName));\n\t\treturn NDIS_STATUS_RESOURCES;\n\t}"""
+          new = """\t*ppXBuffer = RTUSB_URB_ALLOC_BUFFER(pObj->pUsb_Dev, bufLen, pDmaAddr);\n\tif (*ppXBuffer == NULL) {\n\t\tDBGPRINT(RT_DEBUG_ERROR, ("<-- ERROR in Alloc Bulk buffer for %s (len=%d)!\\n", pBufName, (int)bufLen));\n\t\treturn NDIS_STATUS_RESOURCES;\n\t}"""
+          if old in s:
+              p.write_text(s.replace(old, new))
+              print('lane2 patch B ok: cmm_mac_usb.c diag')
+          else:
+              print('lane2 patch B: pattern not found, skipped')
+          PY
+          # === end lane2 patches ===
           echo "DRV_SRC_HEAD=$(git rev-parse HEAD)" >> $GITHUB_ENV
 
           sed -i "s|^LINUX_SRC =.*|LINUX_SRC = $GITHUB_WORKSPACE/khadas-linux|g" Makefile
