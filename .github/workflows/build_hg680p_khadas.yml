@@ -321,13 +321,27 @@ jobs:
           import pathlib
           p = pathlib.Path('common/cmm_mac_usb.c')
           s = p.read_text()
-          old = """\t*ppXBuffer = RTUSB_URB_ALLOC_BUFFER(pObj->pUsb_Dev, bufLen, pDmaAddr);\n\tif (*ppXBuffer == NULL) {\n\t\tDBGPRINT(RT_DEBUG_ERROR, ("<-- ERROR in Alloc Bulk buffer for %s!\\n", pBufName));\n\t\treturn NDIS_STATUS_RESOURCES;\n\t}"""
-          new = """\t*ppXBuffer = RTUSB_URB_ALLOC_BUFFER(pObj->pUsb_Dev, bufLen, pDmaAddr);\n\tif (*ppXBuffer == NULL) {\n\t\tDBGPRINT(RT_DEBUG_ERROR, ("<-- ERROR in Alloc Bulk buffer for %s (len=%d)!\\n", pBufName, (int)bufLen));\n\t\treturn NDIS_STATUS_RESOURCES;\n\t}"""
+          old = """\t*ppXBuffer = RTUSB_URB_ALLOC_BUFFER(pObj->pUsb_Dev, bufLen, pDmaAddr);\n\tif (*ppXBuffer == NULL) {\n\t\tDBGPRINT(RT_DEBUG_ERROR, (\"<-- ERROR in Alloc Bulk buffer for %s!\\n\", pBufName));\n\t\treturn NDIS_STATUS_RESOURCES;\n\t}"""
+          new = """\t*ppXBuffer = RTUSB_URB_ALLOC_BUFFER(pObj->pUsb_Dev, bufLen, pDmaAddr);\n\tif (*ppXBuffer == NULL) {\n\t\tDBGPRINT(RT_DEBUG_ERROR, (\"<-- ERROR in Alloc Bulk buffer for %s (len=%d)!\\n\", pBufName, (int)bufLen));\n\t\treturn NDIS_STATUS_RESOURCES;\n\t}"""
           if old in s:
               p.write_text(s.replace(old, new))
               print('lane2 patch B ok: cmm_mac_usb.c diag')
           else:
               print('lane2 patch B: pattern not found, skipped')
+          PY
+
+          # Patch C: HTTxContext/Rx bulk buffers are ~200KB (order-6). GFP_ATOMIC
+          # coherent alloc fails on fragmented STB RAM during probe (observed).
+          # Probe/init runs in process context -> GFP_KERNEL is safe here.
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('include/os/rt_linux.h')
+          s = p.read_text()
+          old = """#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 35)\n#define RTUSB_URB_ALLOC_BUFFER(_dev, _size, _dma)\tusb_alloc_coherent(_dev, _size, GFP_ATOMIC, _dma)\n#define RTUSB_URB_FREE_BUFFER(_dev, _size, _addr, _dma)\tusb_free_coherent(_dev, _size, _addr, _dma)\n#else\n#define RTUSB_URB_ALLOC_BUFFER(_dev, _size, _dma)\tusb_buffer_alloc(_dev, _size, GFP_ATOMIC, _dma)\n#define RTUSB_URB_FREE_BUFFER(_dev, _size, _addr, _dma)\tusb_buffer_free(_dev, _size, _addr, _dma)\n#endif /* LINUX_VERSION_CODE */"""
+          new = """#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 35)\n#define RTUSB_URB_ALLOC_BUFFER(_dev, _size, _dma)\tusb_alloc_coherent(_dev, _size, GFP_KERNEL, _dma)\n#define RTUSB_URB_FREE_BUFFER(_dev, _size, _addr, _dma)\tusb_free_coherent(_dev, _size, _addr, _dma)\n#else\n#define RTUSB_URB_ALLOC_BUFFER(_dev, _size, _dma)\tusb_buffer_alloc(_dev, _size, GFP_KERNEL, _dma)\n#define RTUSB_URB_FREE_BUFFER(_dev, _size, _addr, _dma)\tusb_buffer_free(_dev, _size, _addr, _dma)\n#endif /* LINUX_VERSION_CODE */"""
+          assert old in s, 'rt_linux.h URB alloc macro pattern not found'
+          p.write_text(s.replace(old, new))
+          print('lane2 patch C ok: RTUSB_URB_ALLOC_BUFFER GFP_ATOMIC->GFP_KERNEL')
           PY
           # === end lane2 patches ===
           echo "DRV_SRC_HEAD=$(git rev-parse HEAD)" >> $GITHUB_ENV
