@@ -387,6 +387,28 @@ jobs:
           p.write_text(s)
           print('lane2 patch F ok: SelReg -> ie_list->selReg / bcn_ie_list->selReg')
           PY
+          # Patch G: cmm_sanity.c uses WSC_IE/PWSC_IE but the type is not
+          # defined anywhere in this tree (blocks are NATIVE-only). Minimal
+          # WSC IE header: 2-byte Type + 2-byte Length (big endian).
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('common/cmm_sanity.c')
+          s = p.read_text()
+          anchor = '#include "rt_config.h"'
+          assert anchor in s, 'rt_config.h include not found'
+          add = anchor + """
+
+#ifdef NATIVE_WPA_SUPPLICANT_SUPPORT
+typedef struct _WSC_IE {
+\tUSHORT Type;
+\tUSHORT Length;
+} WSC_IE, *PWSC_IE;
+#endif
+"""
+          s = s.replace(anchor, add, 1)
+          p.write_text(s)
+          print('lane2 patch G ok: WSC_IE/PWSC_IE didefinisikan')
+          PY
           # === end lane2 patches ===
           echo "DRV_SRC_HEAD=$(git rev-parse HEAD)" >> $GITHUB_ENV
 
