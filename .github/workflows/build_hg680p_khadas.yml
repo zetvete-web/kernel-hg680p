@@ -356,6 +356,21 @@ jobs:
           p.write_text(s.replace(old, new))
           print('lane2 patch D ok: STA_PROFILE_PATH -> /data/local/tmp/RT2870STA.dat')
           PY
+          # Patch E: standard wpa_supplicant (-Dwext) mode. In Ralink non-native
+          # mode the driver sends 'ASSOCINFO_ReqIEs=' (proprietary supplicant)
+          # and never SIOCGIWAP, so standard wpa_supplicant never sees the
+          # association complete event (observed: AP sends EAPOL, supplicant
+          # stays ASSOCIATING and times out).
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('os/linux/config.mk')
+          s = p.read_text()
+          old = 'HAS_NATIVE_WPA_SUPPLICANT_SUPPORT=n'
+          new = 'HAS_NATIVE_WPA_SUPPLICANT_SUPPORT=y'
+          assert old in s, 'HAS_NATIVE_WPA_SUPPLICANT_SUPPORT not found'
+          p.write_text(s.replace(old, new))
+          print('lane2 patch E ok: HAS_NATIVE_WPA_SUPPLICANT_SUPPORT=y')
+          PY
           # === end lane2 patches ===
           echo "DRV_SRC_HEAD=$(git rev-parse HEAD)" >> $GITHUB_ENV
 
