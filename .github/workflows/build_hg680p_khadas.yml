@@ -371,6 +371,22 @@ jobs:
           p.write_text(s.replace(old, new))
           print('lane2 patch E ok: HAS_NATIVE_WPA_SUPPLICANT_SUPPORT=y')
           PY
+          # Patch F: in NATIVE mode the code must use the BCN_IE_LIST fields
+          # (ie_list->selReg / bcn_ie_list->selReg); vendor code used bare
+          # SelReg which is undeclared -> build error.
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('sta/sync.c')
+          s = p.read_text()
+          old = "if ( SelReg == 0 )"
+          assert s.count(old) == 2, 'SelReg pattern count=%d' % s.count(old)
+          first = s.find(old)
+          s = s[:first] + "if ( ie_list->selReg == 0 )" + s[first+len(old):]
+          second = s.find(old)
+          s = s[:second] + "if ( bcn_ie_list->selReg == 0 )" + s[second+len(old):]
+          p.write_text(s)
+          print('lane2 patch F ok: SelReg -> ie_list->selReg / bcn_ie_list->selReg')
+          PY
           # === end lane2 patches ===
           echo "DRV_SRC_HEAD=$(git rev-parse HEAD)" >> $GITHUB_ENV
 
@@ -385,7 +401,7 @@ jobs:
           fi
           grep -n "0x7632" common/rtusb_dev_id.c || true
 
-          make -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" \
+          make -k -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" \
             KCFLAGS="-Wno-error=incompatible-pointer-types -Wno-error" \
             LINUX_SRC="$GITHUB_WORKSPACE/khadas-linux"
 
