@@ -396,15 +396,7 @@ jobs:
           s = p.read_text()
           anchor = '#include "rt_config.h"'
           assert anchor in s, 'rt_config.h include not found'
-          add = anchor + """
-
-#ifdef NATIVE_WPA_SUPPLICANT_SUPPORT
-typedef struct _WSC_IE {
-\tUSHORT Type;
-\tUSHORT Length;
-} WSC_IE, *PWSC_IE;
-#endif
-"""
+          add = anchor + "\n\n#ifdef NATIVE_WPA_SUPPLICANT_SUPPORT\ntypedef struct _WSC_IE {\n\tUSHORT Type;\n\tUSHORT Length;\n} WSC_IE, *PWSC_IE;\n#endif\n"
           s = s.replace(anchor, add, 1)
           p.write_text(s)
           print('lane2 patch G ok: WSC_IE/PWSC_IE didefinisikan')
