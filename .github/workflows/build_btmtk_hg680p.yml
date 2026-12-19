@@ -310,6 +310,71 @@ jobs:
           grep -q 'btmtk_usb.o' drivers/bluetooth/Makefile || echo 'obj-$(CONFIG_USB_BTMTK) += btmtk_usb.o' >> drivers/bluetooth/Makefile
           grep -q 'config USB_BTMTK' drivers/bluetooth/Kconfig || printf '\nconfig USB_BTMTK\n\ttristate "MediaTek USB Bluetooth driver"\n\tdepends on USB && BT\n\tdefault m\n' >> drivers/bluetooth/Kconfig
 
+          # Shim kompatibilitas kernel 4.9: hci_recv_fragment tidak ada di 4.9
+          python3 - <<'PY'
+          p = 'drivers/bluetooth/btmtk_usb.c'
+          src = open(p).read()
+          shim = '''
+          /* --- kompatibilitas kernel 4.9: pengganti hci_recv_fragment --- */
+          static struct sk_buff *btmtk_evt_skb;
+
+          static int btmtk_hci_recv_fragment(struct hci_dev *hdev, int type, void *buffer, int count)
+          {
+              int err = 0;
+
+              if (type == HCI_EVENT_PKT) {
+                  struct sk_buff *skb = btmtk_evt_skb;
+
+                  while (count) {
+                      int len;
+
+                      if (!skb) {
+                          skb = bt_skb_alloc(HCI_MAX_EVENT_SIZE, GFP_ATOMIC);
+                          if (!skb) { err = -ENOMEM; break; }
+                          hci_skb_pkt_type(skb) = HCI_EVENT_PKT;
+                          hci_skb_expect(skb) = HCI_EVENT_HDR_SIZE;
+                      }
+
+                      len = min_t(uint, hci_skb_expect(skb), count);
+                      memcpy(skb_put(skb, len), buffer, len);
+                      count -= len;
+                      buffer += len;
+                      hci_skb_expect(skb) -= len;
+
+                      if (skb->len == HCI_EVENT_HDR_SIZE) {
+                          hci_skb_expect(skb) = hci_event_hdr(skb)->plen;
+                          if (skb_tailroom(skb) < hci_skb_expect(skb)) {
+                              kfree_skb(skb);
+                              skb = NULL;
+                              err = -EILSEQ;
+                              break;
+                          }
+                      }
+
+                      if (!hci_skb_expect(skb)) {
+                          hci_recv_frame(hdev, skb);
+                          skb = NULL;
+                      }
+                  }
+                  btmtk_evt_skb = skb;
+                  return err;
+              } else {
+                  struct sk_buff *skb = bt_skb_alloc(count, GFP_ATOMIC);
+                  if (!skb) return -ENOMEM;
+                  hci_skb_pkt_type(skb) = type;
+                  memcpy(skb_put(skb, count), buffer, count);
+                  return hci_recv_frame(hdev, skb);
+              }
+          }
+          #define hci_recv_fragment btmtk_hci_recv_fragment
+          '''
+          idx = src.rfind('#include')
+          eol = src.find('\n', idx)
+          src = src[:eol+1] + shim + src[eol+1:]
+          open(p, 'w').write(src)
+          print('shim hci_recv_fragment disisipkan setelah include terakhir')
+          PY
+
           echo 'CONFIG_USB_BTMTK=m' >> .config
           make -j$(nproc) ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" olddefconfig
           grep USB_BTMTK .config || true
